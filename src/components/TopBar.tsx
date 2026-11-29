@@ -30,7 +30,7 @@ import {
 import { GENERATOR_OPTIONS, type GeneratorType } from '../engine/generators';
 import type { FlamePreset } from '../types/flame';
 
-type MenuId = 'file' | 'presets' | 'view';
+type MenuId = 'file' | 'presets' | 'view' | 'extra';
 
 interface TopBarProps {
   presets: readonly FlamePreset[];
@@ -109,11 +109,9 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   const [openMenu, setOpenMenu] = useState<MenuId | null>(null);
   const [justSavedToLibrary, setJustSavedToLibrary] = useState<boolean>(false);
-  const [justCapturedSnapshot, setJustCapturedSnapshot] = useState<boolean>(false);
   const menuBarRef = useRef<HTMLDivElement | null>(null);
   const flameNameBeforeEditRef = useRef<string>(flameName);
   const savedFeedbackTimerRef = useRef<number | null>(null);
-  const snapshotFeedbackTimerRef = useRef<number | null>(null);
   const prevActivePresetIdRef = useRef<string>(activePresetId);
   const justSavedTriggerRef = useRef<boolean>(false);
 
@@ -121,9 +119,6 @@ export const TopBar: React.FC<TopBarProps> = ({
     return () => {
       if (savedFeedbackTimerRef.current !== null) {
         window.clearTimeout(savedFeedbackTimerRef.current);
-      }
-      if (snapshotFeedbackTimerRef.current !== null) {
-        window.clearTimeout(snapshotFeedbackTimerRef.current);
       }
     };
   }, []);
@@ -178,18 +173,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   const runAndClose = (fn: () => void) => {
     fn();
     setOpenMenu(null);
-  };
-
-  const handleTriggerSnapshot = () => {
-    onCaptureSnapshot();
-    setJustCapturedSnapshot(true);
-    if (snapshotFeedbackTimerRef.current !== null) {
-      window.clearTimeout(snapshotFeedbackTimerRef.current);
-    }
-    snapshotFeedbackTimerRef.current = window.setTimeout(() => {
-      setJustCapturedSnapshot(false);
-      snapshotFeedbackTimerRef.current = null;
-    }, 1200);
   };
 
   const menuTriggerClass = (menu: MenuId) =>
@@ -259,7 +242,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <button
                   type="button"
                   role="menuitem"
-                  onClick={() => runAndClose(handleTriggerSnapshot)}
+                  onClick={() => runAndClose(onCaptureSnapshot)}
                   className={menuItemClass}
                 >
                   <span className="inline-flex items-center gap-2">
@@ -487,6 +470,61 @@ export const TopBar: React.FC<TopBarProps> = ({
             )}
           </div>
 
+          {/* Extra Menu */}
+          <div className="relative">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={openMenu === 'extra'}
+              onClick={() => toggleMenu('extra')}
+              onMouseEnter={() => handleMenuHover('extra')}
+              className={menuTriggerClass('extra')}
+            >
+              Extra
+              <ChevronDown className="w-3 h-3 text-slate-500" />
+            </button>
+
+            {openMenu === 'extra' && (
+              <div role="menu" className={menuPanelClass}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => runAndClose(onOpenScriptsModal)}
+                  className={menuItemClass}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <ScrollText className="w-3.5 h-3.5 text-amber-400" />
+                    Scripts
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => runAndClose(onOpenMutateModal)}
+                  className={menuItemClass}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Dna className="w-3.5 h-3.5 text-amber-400" />
+                    Mutate
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => runAndClose(onOpenBatchModal)}
+                  className={menuItemClass}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <LayoutGrid className="w-3.5 h-3.5 text-amber-400" />
+                    Random Batch
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+
           {/* Help Button */}
           <button
             type="button"
@@ -610,36 +648,6 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenBatchModal}
-          title="Open 3×2 Random Batch visual preview grid"
-          className="h-7 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium rounded bg-[#141821] hover:bg-[#1d2331] text-slate-200 hover:text-amber-300 border border-[#262d3d] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <LayoutGrid className="w-3.5 h-3.5 text-amber-400" />
-          Random Batch
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenMutateModal}
-          title="Generate 6 progressive mutations around the active flame"
-          className="h-7 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium rounded bg-[#141821] hover:bg-[#1d2331] text-slate-200 hover:text-amber-300 border border-[#262d3d] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Dna className="w-3.5 h-3.5 text-amber-400" />
-          Mutate
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenScriptsModal}
-          title="Run built-in or custom JWildfire-style Flame Scripts"
-          className="h-7 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium rounded bg-[#141821] hover:bg-[#1d2331] text-slate-200 hover:text-amber-300 border border-[#262d3d] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <ScrollText className="w-3.5 h-3.5 text-amber-400" />
-          Scripts
-        </button>
-
         {canRevertScript && (
           <button
             type="button"
@@ -656,44 +664,16 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         )}
 
-        <div
-          className="flex items-center bg-[#141821] border border-[#262d3d] rounded overflow-hidden shrink-0"
-          role="group"
-          aria-label="State history snapshots"
+        <button
+          type="button"
+          onClick={onOpenSnapshotHistoryModal}
+          title="Open snapshot state history"
+          aria-label={`Open snapshot state history (${snapshotCount})`}
+          className="h-7 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium rounded bg-[#141821] hover:bg-[#1d2331] text-slate-300 hover:text-amber-300 border border-[#262d3d] transition-colors cursor-pointer whitespace-nowrap shrink-0"
         >
-          <button
-            type="button"
-            onClick={handleTriggerSnapshot}
-            title="Capture state snapshot with thumbnail"
-            className={`h-7 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium border-r border-[#262d3d] transition-colors cursor-pointer whitespace-nowrap ${
-              justCapturedSnapshot
-                ? 'bg-emerald-950/75 text-emerald-300'
-                : 'bg-[#141821] hover:bg-[#1d2331] text-slate-200 hover:text-amber-300'
-            }`}
-          >
-            {justCapturedSnapshot ? (
-              <>
-                <Check className="w-3.5 h-3.5 text-emerald-400" />
-                Captured
-              </>
-            ) : (
-              <>
-                <Camera className="w-3.5 h-3.5 text-amber-400" />
-                Snapshot
-              </>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={onOpenSnapshotHistoryModal}
-            title="Open snapshot state history"
-            aria-label={`Open snapshot state history (${snapshotCount})`}
-            className="h-7 inline-flex items-center gap-1 px-2 text-xs font-medium bg-[#141821] hover:bg-[#1d2331] text-slate-300 hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <History className="w-3.5 h-3.5 text-slate-400" />
-            <span className="font-mono text-[11px] tabular-nums">{snapshotCount}</span>
-          </button>
-        </div>
+          <History className="w-3.5 h-3.5 text-slate-400" />
+          <span className="font-mono text-[11px] tabular-nums">{snapshotCount}</span>
+        </button>
 
         <button
           type="button"
