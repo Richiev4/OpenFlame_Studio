@@ -1,0 +1,445 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Bookmark,
+  Check,
+  ChevronDown,
+  Dices,
+  Dna,
+  Download,
+  Eye,
+  EyeOff,
+  FileCode2,
+  Info,
+  LayoutGrid,
+  RotateCcw,
+  ScrollText,
+  Sparkles,
+  Undo2,
+  Upload,
+} from 'lucide-react';
+import { GENERATOR_OPTIONS, type GeneratorType } from '../engine/generators';
+import type { FlamePreset } from '../types/flame';
+
+type MenuId = 'file' | 'presets' | 'view';
+
+interface TopBarProps {
+  presets: readonly FlamePreset[];
+  activePresetId: string;
+  activeFlameName: string;
+  isActiveFlameSaved: boolean;
+  savedCount: number;
+  generatorType: GeneratorType;
+  showTriangles: boolean;
+  showRandomStrip: boolean;
+  onChangeGeneratorType: (type: GeneratorType) => void;
+  onGenerateFlame: () => void;
+  onOpenBatchModal: () => void;
+  onOpenMutateModal: () => void;
+  onOpenScriptsModal: () => void;
+  canRevertScript: boolean;
+  lastAppliedScriptName: string | null;
+  onRevertScript: () => void;
+  onSelectPreset: (presetId: string) => void;
+  onToggleTriangles: () => void;
+  onToggleRandomStrip: () => void;
+  onResetCamera: () => void;
+  onOpenSavedModal: () => void;
+  onOpenImportFlameModal: () => void;
+  onExportFlameXml: () => void;
+  onOpenExportPngModal: () => void;
+  onOpenAboutModal: () => void;
+}
+
+export const TopBar: React.FC<TopBarProps> = ({
+  presets,
+  activePresetId,
+  activeFlameName,
+  isActiveFlameSaved,
+  savedCount,
+  generatorType,
+  showTriangles,
+  showRandomStrip,
+  onChangeGeneratorType,
+  onGenerateFlame,
+  onOpenBatchModal,
+  onOpenMutateModal,
+  onOpenScriptsModal,
+  canRevertScript,
+  lastAppliedScriptName,
+  onRevertScript,
+  onSelectPreset,
+  onToggleTriangles,
+  onToggleRandomStrip,
+  onResetCamera,
+  onOpenSavedModal,
+  onOpenImportFlameModal,
+  onExportFlameXml,
+  onOpenExportPngModal,
+  onOpenAboutModal,
+}) => {
+  const [openMenu, setOpenMenu] = useState<MenuId | null>(null);
+  const menuBarRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!openMenu) return;
+
+    const handlePointerDown = (e: MouseEvent) => {
+      if (menuBarRef.current && !menuBarRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenMenu(null);
+      }
+    };
+
+    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openMenu]);
+
+  const toggleMenu = (menu: MenuId) => {
+    setOpenMenu((curr) => (curr === menu ? null : menu));
+  };
+
+  const handleMenuHover = (menu: MenuId) => {
+    if (openMenu !== null && openMenu !== menu) {
+      setOpenMenu(menu);
+    }
+  };
+
+  const runAndClose = (fn: () => void) => {
+    fn();
+    setOpenMenu(null);
+  };
+
+  const menuTriggerClass = (menu: MenuId) =>
+    `inline-flex items-center gap-1 h-7 px-2.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+      openMenu === menu
+        ? 'bg-[#1d2331] text-slate-100'
+        : 'text-slate-300 hover:bg-[#161b26] hover:text-slate-100'
+    }`;
+
+  const menuPanelClass =
+    'absolute left-0 top-full mt-1.5 z-50 min-w-[216px] py-1.5 bg-[#12161f] border border-[#262d3d] rounded-md shadow-2xl';
+
+  const menuItemClass =
+    'w-full px-3 py-1.5 text-left text-xs text-slate-200 hover:bg-[#1d2433] hover:text-slate-100 flex items-center justify-between gap-3 transition-colors cursor-pointer';
+
+  return (
+    <header className="h-12 shrink-0 px-4 bg-[#0e1117] border-b border-[#222834] flex items-center justify-between gap-4">
+      <div className="flex items-center gap-3 min-w-0">
+        <span className="text-sm font-semibold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
+          OpenFlame Studio
+        </span>
+
+        <div className="h-4 w-px bg-[#222834] shrink-0" aria-hidden="true" />
+
+        <nav
+          ref={menuBarRef}
+          aria-label="Main menu"
+          className="flex items-center gap-1 shrink-0"
+        >
+          {/* File Menu */}
+          <div className="relative">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={openMenu === 'file'}
+              onClick={() => toggleMenu('file')}
+              onMouseEnter={() => handleMenuHover('file')}
+              className={menuTriggerClass('file')}
+            >
+              File
+              <ChevronDown className="w-3 h-3 text-slate-500" />
+            </button>
+
+            {openMenu === 'file' && (
+              <div role="menu" className={menuPanelClass}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => runAndClose(onOpenSavedModal)}
+                  className={menuItemClass}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Bookmark
+                      className={`w-3.5 h-3.5 ${
+                        isActiveFlameSaved ? 'text-amber-400' : 'text-slate-400'
+                      }`}
+                    />
+                    Save / Library
+                  </span>
+                  {savedCount > 0 && (
+                    <span className="font-mono text-[10px] text-slate-400">
+                      {savedCount}
+                    </span>
+                  )}
+                </button>
+
+                <div className="my-1.5 border-t border-[#222834]" role="separator" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => runAndClose(onOpenImportFlameModal)}
+                  className={menuItemClass}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Upload className="w-3.5 h-3.5 text-slate-400" />
+                    Import .flame XML…
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => runAndClose(onExportFlameXml)}
+                  className={menuItemClass}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <FileCode2 className="w-3.5 h-3.5 text-slate-400" />
+                    Export .flame XML
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => runAndClose(onOpenExportPngModal)}
+                  className={menuItemClass}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Download className="w-3.5 h-3.5 text-amber-400" />
+                    Export High-Res PNG…
+                  </span>
+                </button>
+
+                <div className="my-1.5 border-t border-[#222834]" role="separator" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => runAndClose(onOpenAboutModal)}
+                  className={menuItemClass}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Info className="w-3.5 h-3.5 text-slate-400" />
+                    About & Credits
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Presets Menu */}
+          <div className="relative">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={openMenu === 'presets'}
+              onClick={() => toggleMenu('presets')}
+              onMouseEnter={() => handleMenuHover('presets')}
+              className={menuTriggerClass('presets')}
+            >
+              Presets
+              <ChevronDown className="w-3 h-3 text-slate-500" />
+            </button>
+
+            {openMenu === 'presets' && (
+              <div role="menu" className={`${menuPanelClass} min-w-[200px]`}>
+                {presets.map((preset) => {
+                  const isActive = preset.id === activePresetId;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isActive}
+                      onClick={() => runAndClose(() => onSelectPreset(preset.id))}
+                      className={`${menuItemClass} ${
+                        isActive ? 'text-amber-300 bg-[#1a202d]' : ''
+                      }`}
+                    >
+                      <span>{preset.name}</span>
+                      {isActive && <Check className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* View Menu */}
+          <div className="relative">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={openMenu === 'view'}
+              onClick={() => toggleMenu('view')}
+              onMouseEnter={() => handleMenuHover('view')}
+              className={menuTriggerClass('view')}
+            >
+              View
+              <ChevronDown className="w-3 h-3 text-slate-500" />
+            </button>
+
+            {openMenu === 'view' && (
+              <div role="menu" className={menuPanelClass}>
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={showTriangles}
+                  onClick={onToggleTriangles}
+                  className={menuItemClass}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    {showTriangles ? (
+                      <Eye className="w-3.5 h-3.5 text-amber-400" />
+                    ) : (
+                      <EyeOff className="w-3.5 h-3.5 text-slate-500" />
+                    )}
+                    Triangles Overlay
+                  </span>
+                  {showTriangles && <Check className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={showRandomStrip}
+                  onClick={onToggleRandomStrip}
+                  className={menuItemClass}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Dices
+                      className={`w-3.5 h-3.5 ${
+                        showRandomStrip ? 'text-amber-400' : 'text-slate-500'
+                      }`}
+                    />
+                    Random Flame Strip
+                  </span>
+                  {showRandomStrip && <Check className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                </button>
+
+                <div className="my-1.5 border-t border-[#222834]" role="separator" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => runAndClose(onResetCamera)}
+                  className={menuItemClass}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
+                    Reset Camera
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+        </nav>
+
+        <div className="hidden lg:flex items-center gap-2 min-w-0 pl-1">
+          <div className="h-4 w-px bg-[#222834] shrink-0" aria-hidden="true" />
+          <span
+            title={activeFlameName}
+            className="text-xs text-slate-400 truncate max-w-[200px]"
+          >
+            {activeFlameName}
+          </span>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2.5 shrink-0">
+        <div
+          className="flex items-center bg-[#141821] border border-[#262d3d] rounded overflow-hidden shrink-0"
+          role="group"
+          aria-label="New Random Flame Generator"
+        >
+          <select
+            value={generatorType}
+            onChange={(e) => onChangeGeneratorType(e.target.value as GeneratorType)}
+            aria-label="Procedural flame generator style"
+            className="h-7 pl-2.5 pr-2 bg-[#141821] text-xs text-slate-200 focus:outline-none cursor-pointer border-r border-[#262d3d]"
+          >
+            {GENERATOR_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id} className="bg-[#101319] text-slate-200">
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={onGenerateFlame}
+            title="Generate a new procedural flame"
+            className="h-7 inline-flex items-center gap-1.5 px-2.5 text-xs font-semibold bg-[#1d2331] hover:bg-[#262f42] text-amber-300 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Generate
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={onOpenBatchModal}
+          title="Open 3×2 Random Batch visual preview grid"
+          className="h-7 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium rounded bg-[#141821] hover:bg-[#1d2331] text-slate-200 hover:text-amber-300 border border-[#262d3d] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <LayoutGrid className="w-3.5 h-3.5 text-amber-400" />
+          Random Batch
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenMutateModal}
+          title="Generate 6 progressive mutations around the active flame"
+          className="h-7 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium rounded bg-[#141821] hover:bg-[#1d2331] text-slate-200 hover:text-amber-300 border border-[#262d3d] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <Dna className="w-3.5 h-3.5 text-amber-400" />
+          Mutate
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenScriptsModal}
+          title="Run built-in or custom JWildfire-style Flame Scripts"
+          className="h-7 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium rounded bg-[#141821] hover:bg-[#1d2331] text-slate-200 hover:text-amber-300 border border-[#262d3d] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <ScrollText className="w-3.5 h-3.5 text-amber-400" />
+          Scripts
+        </button>
+
+        {canRevertScript && (
+          <button
+            type="button"
+            onClick={onRevertScript}
+            title={
+              lastAppliedScriptName
+                ? `Undo "${lastAppliedScriptName}" and revert to previous flame`
+                : 'Undo last Flame Script'
+            }
+            className="h-7 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/45 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Undo2 className="w-3.5 h-3.5 text-amber-300" />
+            Undo Script
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={onOpenExportPngModal}
+          className="h-7 inline-flex items-center gap-1.5 px-3 text-xs font-semibold rounded bg-amber-500 hover:bg-amber-400 text-[#090b0f] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <Download className="w-3.5 h-3.5" />
+          Export PNG
+        </button>
+      </div>
+    </header>
+  );
+};

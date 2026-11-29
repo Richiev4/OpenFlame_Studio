@@ -1,0 +1,6 @@
+{
+  "name": "PyroFlame Studio",
+  "description": "Modular browser-based 2D Fractal Flame generator with progressive Chaos Game rendering, log-density tone mapping, and interactive affine triangle editing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
