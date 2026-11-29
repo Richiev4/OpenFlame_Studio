@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Bookmark,
+  Camera,
   Check,
   ChevronDown,
   Dices,
@@ -11,10 +12,12 @@ import {
   FileCode2,
   Grid3X3,
   HelpCircle,
+  History,
   Info,
   LayoutGrid,
   RotateCcw,
   RotateCw,
+  Save,
   ScrollText,
   Sparkles,
   Undo2,
@@ -32,7 +35,10 @@ type MenuId = 'file' | 'presets' | 'view';
 interface TopBarProps {
   presets: readonly FlamePreset[];
   activePresetId: string;
-  activeFlameName: string;
+  flameName: string;
+  baselineFlameName: string;
+  onChangeFlameName: (name: string) => void;
+  onSaveToCurrentLibrary: () => boolean;
   isActiveFlameSaved: boolean;
   savedCount: number;
   generatorType: GeneratorType;
@@ -54,6 +60,9 @@ interface TopBarProps {
   onCycleCompositionOrientation: () => void;
   onResetCamera: () => void;
   onOpenSavedModal: () => void;
+  snapshotCount: number;
+  onCaptureSnapshot: () => void;
+  onOpenSnapshotHistoryModal: () => void;
   onOpenImportFlameModal: () => void;
   onExportFlameXml: () => void;
   onOpenExportPngModal: () => void;
@@ -64,7 +73,10 @@ interface TopBarProps {
 export const TopBar: React.FC<TopBarProps> = ({
   presets,
   activePresetId,
-  activeFlameName,
+  flameName,
+  baselineFlameName,
+  onChangeFlameName,
+  onSaveToCurrentLibrary,
   isActiveFlameSaved,
   savedCount,
   generatorType,
@@ -86,6 +98,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   onCycleCompositionOrientation,
   onResetCamera,
   onOpenSavedModal,
+  snapshotCount,
+  onCaptureSnapshot,
+  onOpenSnapshotHistoryModal,
   onOpenImportFlameModal,
   onExportFlameXml,
   onOpenExportPngModal,
@@ -93,7 +108,39 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenHelpModal,
 }) => {
   const [openMenu, setOpenMenu] = useState<MenuId | null>(null);
+  const [justSavedToLibrary, setJustSavedToLibrary] = useState<boolean>(false);
+  const [justCapturedSnapshot, setJustCapturedSnapshot] = useState<boolean>(false);
   const menuBarRef = useRef<HTMLDivElement | null>(null);
+  const flameNameBeforeEditRef = useRef<string>(flameName);
+  const savedFeedbackTimerRef = useRef<number | null>(null);
+  const snapshotFeedbackTimerRef = useRef<number | null>(null);
+  const prevActivePresetIdRef = useRef<string>(activePresetId);
+  const justSavedTriggerRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    return () => {
+      if (savedFeedbackTimerRef.current !== null) {
+        window.clearTimeout(savedFeedbackTimerRef.current);
+      }
+      if (snapshotFeedbackTimerRef.current !== null) {
+        window.clearTimeout(snapshotFeedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevActivePresetIdRef.current === activePresetId) return;
+    prevActivePresetIdRef.current = activePresetId;
+    if (justSavedTriggerRef.current) {
+      justSavedTriggerRef.current = false;
+      return;
+    }
+    setJustSavedToLibrary(false);
+    if (savedFeedbackTimerRef.current !== null) {
+      window.clearTimeout(savedFeedbackTimerRef.current);
+      savedFeedbackTimerRef.current = null;
+    }
+  }, [activePresetId]);
 
   useEffect(() => {
     if (!openMenu) return;
@@ -131,6 +178,18 @@ export const TopBar: React.FC<TopBarProps> = ({
   const runAndClose = (fn: () => void) => {
     fn();
     setOpenMenu(null);
+  };
+
+  const handleTriggerSnapshot = () => {
+    onCaptureSnapshot();
+    setJustCapturedSnapshot(true);
+    if (snapshotFeedbackTimerRef.current !== null) {
+      window.clearTimeout(snapshotFeedbackTimerRef.current);
+    }
+    snapshotFeedbackTimerRef.current = window.setTimeout(() => {
+      setJustCapturedSnapshot(false);
+      snapshotFeedbackTimerRef.current = null;
+    }, 1200);
   };
 
   const menuTriggerClass = (menu: MenuId) =>
@@ -193,6 +252,35 @@ export const TopBar: React.FC<TopBarProps> = ({
                   {savedCount > 0 && (
                     <span className="font-mono text-[10px] text-slate-400">
                       {savedCount}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => runAndClose(handleTriggerSnapshot)}
+                  className={menuItemClass}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Camera className="w-3.5 h-3.5 text-amber-400" />
+                    Take Snapshot
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => runAndClose(onOpenSnapshotHistoryModal)}
+                  className={menuItemClass}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <History className="w-3.5 h-3.5 text-slate-400" />
+                    State History…
+                  </span>
+                  {snapshotCount > 0 && (
+                    <span className="font-mono text-[10px] text-slate-400">
+                      {snapshotCount}
                     </span>
                   )}
                 </button>
@@ -411,14 +499,85 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         </nav>
 
-        <div className="hidden lg:flex items-center gap-2 min-w-0 pl-1">
+        <div className="hidden md:flex items-center gap-2 min-w-0 pl-1">
           <div className="h-4 w-px bg-[#222834] shrink-0" aria-hidden="true" />
-          <span
-            title={activeFlameName}
-            className="text-xs text-slate-400 truncate max-w-[200px]"
-          >
-            {activeFlameName}
-          </span>
+          <input
+            type="text"
+            value={flameName}
+            aria-label="Current flame name"
+            title="Rename current flame"
+            placeholder="Untitled Flame"
+            onFocus={(e) => {
+              flameNameBeforeEditRef.current = flameName;
+              e.currentTarget.select();
+            }}
+            onChange={(e) => {
+              setJustSavedToLibrary(false);
+              onChangeFlameName(e.target.value);
+            }}
+            onBlur={() => {
+              const trimmed = flameName.trim();
+              if (!trimmed) {
+                onChangeFlameName('Custom Flame');
+              } else if (trimmed !== flameName) {
+                onChangeFlameName(trimmed);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.currentTarget.blur();
+              } else if (e.key === 'Escape') {
+                onChangeFlameName(flameNameBeforeEditRef.current);
+                e.currentTarget.blur();
+              }
+            }}
+            className="h-7 w-36 lg:w-44 px-2 text-xs text-slate-200 bg-[#141821] hover:bg-[#181d28] focus:bg-[#181d28] border border-[#262d3d] focus:border-amber-500/60 rounded placeholder:text-slate-500 focus:outline-none transition-colors truncate"
+          />
+          {((flameName.trim().length > 0 && flameName.trim() !== baselineFlameName.trim()) ||
+            justSavedToLibrary) && (
+            <button
+              type="button"
+              onClick={() => {
+                if (justSavedToLibrary) return;
+                justSavedTriggerRef.current = true;
+                const ok = onSaveToCurrentLibrary();
+                if (!ok) {
+                  justSavedTriggerRef.current = false;
+                  return;
+                }
+                setJustSavedToLibrary(true);
+                if (savedFeedbackTimerRef.current !== null) {
+                  window.clearTimeout(savedFeedbackTimerRef.current);
+                }
+                savedFeedbackTimerRef.current = window.setTimeout(() => {
+                  setJustSavedToLibrary(false);
+                  savedFeedbackTimerRef.current = null;
+                }, 1800);
+              }}
+              title={
+                justSavedToLibrary
+                  ? 'Saved to current library'
+                  : `Save "${flameName.trim()}" to current library`
+              }
+              className={`h-7 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 ${
+                justSavedToLibrary
+                  ? 'bg-emerald-950/80 border-emerald-500/50 text-emerald-300 cursor-default'
+                  : 'bg-[#1d2331] hover:bg-[#262f42] border-amber-500/45 text-amber-300 cursor-pointer'
+              }`}
+            >
+              {justSavedToLibrary ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  Saved
+                </>
+              ) : (
+                <>
+                  <Save className="w-3.5 h-3.5 shrink-0" />
+                  Save to Current Library
+                </>
+              )}
+            </button>
+          )}
         </div>
       </div>
 
@@ -496,6 +655,45 @@ export const TopBar: React.FC<TopBarProps> = ({
             Undo Script
           </button>
         )}
+
+        <div
+          className="flex items-center bg-[#141821] border border-[#262d3d] rounded overflow-hidden shrink-0"
+          role="group"
+          aria-label="State history snapshots"
+        >
+          <button
+            type="button"
+            onClick={handleTriggerSnapshot}
+            title="Capture state snapshot with thumbnail"
+            className={`h-7 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium border-r border-[#262d3d] transition-colors cursor-pointer whitespace-nowrap ${
+              justCapturedSnapshot
+                ? 'bg-emerald-950/75 text-emerald-300'
+                : 'bg-[#141821] hover:bg-[#1d2331] text-slate-200 hover:text-amber-300'
+            }`}
+          >
+            {justCapturedSnapshot ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                Captured
+              </>
+            ) : (
+              <>
+                <Camera className="w-3.5 h-3.5 text-amber-400" />
+                Snapshot
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={onOpenSnapshotHistoryModal}
+            title="Open snapshot state history"
+            aria-label={`Open snapshot state history (${snapshotCount})`}
+            className="h-7 inline-flex items-center gap-1 px-2 text-xs font-medium bg-[#141821] hover:bg-[#1d2331] text-slate-300 hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <History className="w-3.5 h-3.5 text-slate-400" />
+            <span className="font-mono text-[11px] tabular-nums">{snapshotCount}</span>
+          </button>
+        </div>
 
         <button
           type="button"

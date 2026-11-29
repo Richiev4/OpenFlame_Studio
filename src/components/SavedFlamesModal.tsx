@@ -7,6 +7,7 @@ import {
   Download,
   FolderOpen,
   FolderPlus,
+  Pencil,
   RefreshCw,
   Save,
   Trash2,
@@ -25,6 +26,7 @@ interface SavedFlamesModalProps {
   onClose: () => void;
   onSaveNew: (name: string) => void;
   onOverwrite: (id: string, name?: string) => void;
+  onRename: (id: string, nextName: string) => boolean;
   onLoad: (flame: SavedFlame) => void;
   onDelete: (id: string) => void;
   onExportCurrentJson: (name: string) => void;
@@ -56,6 +58,7 @@ export const SavedFlamesModal: React.FC<SavedFlamesModalProps> = ({
   onClose,
   onSaveNew,
   onOverwrite,
+  onRename,
   onLoad,
   onDelete,
   onExportCurrentJson,
@@ -69,8 +72,11 @@ export const SavedFlamesModal: React.FC<SavedFlamesModalProps> = ({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [backupExportedInConfirm, setBackupExportedInConfirm] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const editInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeSavedFlame = savedFlames.find((f) => f.id === activeFlameId) ?? null;
 
@@ -81,6 +87,8 @@ export const SavedFlamesModal: React.FC<SavedFlamesModalProps> = ({
     setFeedback(null);
     setConfirmClearOpen(false);
     setBackupExportedInConfirm(false);
+    setEditingId(null);
+    setEditingName('');
     window.setTimeout(() => nameInputRef.current?.select(), 0);
   }, [open, defaultName]);
 
@@ -89,20 +97,59 @@ export const SavedFlamesModal: React.FC<SavedFlamesModalProps> = ({
       setConfirmClearOpen(false);
       setBackupExportedInConfirm(false);
     }
-  }, [savedFlames.length]);
+    if (editingId && !savedFlames.some((f) => f.id === editingId)) {
+      setEditingId(null);
+      setEditingName('');
+    }
+  }, [editingId, savedFlames]);
 
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (editingId) {
+          e.stopPropagation();
+          setEditingId(null);
+          setEditingName('');
+          return;
+        }
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, onClose]);
+  }, [editingId, open, onClose]);
 
   if (!open) return null;
+
+  const startRename = (flame: SavedFlame) => {
+    setLocalError(null);
+    setEditingId(flame.id);
+    setEditingName(flame.name);
+    window.setTimeout(() => editInputRef.current?.select(), 0);
+  };
+
+  const cancelRename = () => {
+    setEditingId(null);
+    setEditingName('');
+  };
+
+  const submitRename = (flame: SavedFlame) => {
+    const cleaned = editingName.trim().slice(0, 64);
+    if (!cleaned) {
+      setLocalError('Flame name cannot be empty.');
+      return;
+    }
+    setLocalError(null);
+    if (cleaned !== flame.name) {
+      const ok = onRename(flame.id, cleaned);
+      if (ok) {
+        setFeedback(`Renamed "${flame.name}" to "${cleaned}"`);
+      }
+    }
+    setEditingId(null);
+    setEditingName('');
+  };
 
   const trimmedName = nameInput.trim();
   const displayError = localError || storageError;
@@ -407,16 +454,57 @@ export const SavedFlamesModal: React.FC<SavedFlamesModalProps> = ({
                     </button>
 
                     <div className="flex-1 min-w-0 space-y-1">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="text-xs font-semibold text-slate-100 truncate">
-                          {flame.name}
-                        </span>
-                        {isActive && (
-                          <span className="text-[10px] font-mono uppercase tracking-wider text-amber-300 shrink-0">
-                            Active
+                      {editingId === flame.id ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            submitRename(flame);
+                          }}
+                          className="flex items-center gap-1.5 min-w-0"
+                        >
+                          <input
+                            ref={editInputRef}
+                            type="text"
+                            maxLength={64}
+                            value={editingName}
+                            onChange={(e) => setEditingName(e.target.value)}
+                            aria-label={`New name for ${flame.name}`}
+                            className="flex-1 min-w-0 px-2 py-0.5 text-xs bg-[#0d1016] border border-amber-500/60 rounded text-slate-100 focus:outline-none"
+                          />
+                          <button
+                            type="submit"
+                            title="Save name"
+                            aria-label="Save name"
+                            className="p-1 rounded bg-amber-500 hover:bg-amber-400 text-[#090b0f] transition-colors cursor-pointer shrink-0"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={cancelRename}
+                            title="Cancel rename"
+                            aria-label="Cancel rename"
+                            className="p-1 rounded bg-[#181d29] hover:bg-[#22293a] text-slate-300 border border-[#262e3f] transition-colors cursor-pointer shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </form>
+                      ) : (
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            onDoubleClick={() => startRename(flame)}
+                            title="Double-click to rename"
+                            className="text-xs font-semibold text-slate-100 truncate"
+                          >
+                            {flame.name}
                           </span>
-                        )}
-                      </div>
+                          {isActive && (
+                            <span className="text-[10px] font-mono uppercase tracking-wider text-amber-300 shrink-0">
+                              Active
+                            </span>
+                          )}
+                        </div>
+                      )}
 
                       <div className="flex items-center gap-2 text-[11px] text-slate-400">
                         <span className="font-mono tabular-nums">
@@ -444,6 +532,16 @@ export const SavedFlamesModal: React.FC<SavedFlamesModalProps> = ({
                       >
                         <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
                         Load
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => startRename(flame)}
+                        title="Rename saved flame"
+                        aria-label={`Rename ${flame.name}`}
+                        className="p-1.5 rounded bg-[#181d29] hover:bg-[#22293a] text-slate-300 hover:text-amber-300 border border-[#262e3f] transition-colors cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
                       </button>
 
                       <button

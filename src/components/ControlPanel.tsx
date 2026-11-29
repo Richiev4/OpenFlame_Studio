@@ -1989,7 +1989,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 const quickSwapValue = getQuickSwapSelectValue(t);
                 const isCustomBlend = quickSwapValue === CUSTOM_BLEND_VALUE;
                 const isEmpty = quickSwapValue === EMPTY_VARIATION_VALUE;
-                const isPropsOpen = expandedPropsByTx[t.id] ?? isSelected;
+                const isPropsOpen = expandedPropsByTx[t.id] ?? false;
                 return (
                   <div
                     key={t.id}
@@ -2198,7 +2198,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   const quickSwapValue = getQuickSwapSelectValue(fx);
                   const isCustomBlend = quickSwapValue === CUSTOM_BLEND_VALUE;
                   const isEmpty = quickSwapValue === EMPTY_VARIATION_VALUE;
-                  const isPropsOpen = expandedPropsByTx[fx.id] ?? isSelected;
+                  const isPropsOpen = expandedPropsByTx[fx.id] ?? false;
                   return (
                     <div
                       key={fx.id}

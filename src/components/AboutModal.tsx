@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Flame, X } from 'lucide-react';
+import { ExternalLink, Flame, X } from 'lucide-react';
 
 interface AboutModalProps {
   open: boolean;
@@ -108,6 +108,15 @@ export const AboutModal: React.FC<AboutModalProps> = ({ open, onClose }) => {
               Browser-based 2D Fractal Flame generator with progressive Chaos Game rendering,
               log-density tone mapping, and interactive affine triangle editing.
             </p>
+            <a
+              href="https://github.com/Richiev4/OpenFlame_Studio"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-300/90 hover:text-amber-200 transition-colors pt-0.5"
+            >
+              <span>github.com/Richiev4/OpenFlame_Studio</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
           </div>
 
           <div className="pt-3.5 border-t border-[#1e2430] space-y-2.5">

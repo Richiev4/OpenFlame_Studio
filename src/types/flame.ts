@@ -454,6 +454,16 @@ export interface SavedFlame extends FlamePreset {
   thumbnail?: string;
 }
 
+export interface FlameSnapshot {
+  id: string;
+  label: string;
+  capturedAt: number;
+  flame: FlamePreset;
+  thumbnail?: string;
+  sampleCount: number;
+  selectedTransformId?: string | null;
+}
+
 export interface Point2D {
   x: number;
   y: number;

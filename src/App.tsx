@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Camera as CameraIcon,
   Check,
   Crosshair,
   Download,
@@ -27,6 +28,7 @@ import { RandomFlameStrip } from './components/RandomFlameStrip';
 import { SaveBeforeSwitchModal } from './components/SaveBeforeSwitchModal';
 import { SavedFlamesModal } from './components/SavedFlamesModal';
 import { ScriptsModal, type ExecutedScriptSource } from './components/ScriptsModal';
+import { SnapshotHistoryModal } from './components/SnapshotHistoryModal';
 import { TopBar } from './components/TopBar';
 import { TriangleEditor } from './components/TriangleEditor';
 import {
@@ -87,6 +89,7 @@ import type {
   Camera,
   ColoringMode,
   FlamePreset,
+  FlameSnapshot,
   GradientStop,
   ParameterizedVariationId,
   PostProcessSettings,
@@ -203,7 +206,8 @@ export default function App() {
   const [compositionGuide, setCompositionGuide] = useState<CompositionGuideMode>('none');
   const [compositionOrientation, setCompositionOrientation] = useState<number>(0);
   const [generatorType, setGeneratorType] = useState<GeneratorType>('random-all');
-  const [customFlameName, setCustomFlameName] = useState<string | null>(null);
+  const [customFlameName, setCustomFlameName] = useState<string>(initialPreset.name);
+  const [baselineFlameName, setBaselineFlameName] = useState<string>(initialPreset.name);
   const [loadedBaseCamera, setLoadedBaseCamera] = useState<Camera>(initialPreset.camera);
   const [triangleEditMode, setTriangleEditMode] = useState<TriangleEditMode>('pre');
   const [triangleViewMode, setTriangleViewMode] = useState<TriangleViewMode>('fit');
@@ -266,6 +270,10 @@ export default function App() {
   const [storageError, setStorageError] = useState<string | null>(null);
   const [pendingFlameSwitch, setPendingFlameSwitch] = useState<FlamePreset | null>(null);
   const [quickSaveSuccess, setQuickSaveSuccess] = useState<boolean>(false);
+  const [canvasSnapshotFeedback, setCanvasSnapshotFeedback] = useState<boolean>(false);
+  const [snapshots, setSnapshots] = useState<FlameSnapshot[]>([]);
+  const [activeSnapshotId, setActiveSnapshotId] = useState<string | null>(null);
+  const [snapshotModalOpen, setSnapshotModalOpen] = useState<boolean>(false);
 
   const gradientLUT = useMemo(() => buildGradientLUT(gradientStops), [gradientStops]);
   const targetAspectRatio = useMemo(
@@ -293,6 +301,8 @@ export default function App() {
   const rotateRef = useRef<RotateSession | null>(null);
   const exporterRef = useRef<HighResExporter | null>(null);
   const quickSaveTimerRef = useRef<number | null>(null);
+  const canvasSnapshotTimerRef = useRef<number | null>(null);
+  const snapshotCounterRef = useRef<number>(0);
   const baselineSignatureRef = useRef<string | null>(null);
   if (baselineSignatureRef.current === null) {
     baselineSignatureRef.current = serializeFlameState({
@@ -528,6 +538,9 @@ export default function App() {
       if (quickSaveTimerRef.current !== null) {
         window.clearTimeout(quickSaveTimerRef.current);
       }
+      if (canvasSnapshotTimerRef.current !== null) {
+        window.clearTimeout(canvasSnapshotTimerRef.current);
+      }
     };
   }, []);
 
@@ -636,6 +649,7 @@ export default function App() {
     });
     setActivePresetId(cloned.id);
     setCustomFlameName(cloned.name);
+    setBaselineFlameName(cloned.name);
     setLoadedBaseCamera({ ...cloned.camera });
     setTransforms(cloned.transforms);
     finalTransformsRef.current = cloned.finalTransforms;
@@ -689,11 +703,8 @@ export default function App() {
   );
 
   const activeFlameName = useMemo(() => {
-    const builtIn = FLAME_PRESETS.find((p) => p.id === activePresetId);
-    if (builtIn) return builtIn.name;
-    if (activeSavedFlame) return activeSavedFlame.name;
-    return customFlameName ?? 'Custom Flame';
-  }, [activePresetId, activeSavedFlame, customFlameName]);
+    return customFlameName.trim() || 'Custom Flame';
+  }, [customFlameName]);
 
   const buildCurrentFlameSnapshot = useCallback(
     (id: string, name: string): SavedFlame => {
@@ -770,6 +781,7 @@ export default function App() {
     const cloned = clonePreset(nextFlame);
     const clonedPostProcess = clonePostProcessSettings(nextFlame.postProcess);
     setCustomFlameName(cloned.name);
+    setBaselineFlameName(cloned.name);
     setTransforms(cloned.transforms);
     finalTransformsRef.current = cloned.finalTransforms;
     setFinalTransforms(cloned.finalTransforms);
@@ -783,6 +795,87 @@ export default function App() {
     setPostProcess(clonedPostProcess);
     setTriangleEditMode('pre');
   }, []);
+
+  const handleCaptureSnapshot = useCallback(() => {
+    snapshotCounterRef.current += 1;
+    const count = snapshotCounterRef.current;
+    const flame = cloneCurrentActiveFlame();
+    const entry: FlameSnapshot = {
+      id: `snap-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      label: `${activeFlameName} #${count}`,
+      capturedAt: Date.now(),
+      flame,
+      thumbnail: captureCanvasThumbnail(canvasRef.current),
+      sampleCount: stats.totalSamples,
+      selectedTransformId,
+    };
+    setSnapshots((prev) => [entry, ...prev]);
+    setActiveSnapshotId(entry.id);
+  }, [activeFlameName, cloneCurrentActiveFlame, selectedTransformId, stats.totalSamples]);
+
+  const handleCanvasSnapshot = useCallback(() => {
+    handleCaptureSnapshot();
+    setCanvasSnapshotFeedback(true);
+    if (canvasSnapshotTimerRef.current !== null) {
+      window.clearTimeout(canvasSnapshotTimerRef.current);
+    }
+    canvasSnapshotTimerRef.current = window.setTimeout(() => {
+      setCanvasSnapshotFeedback(false);
+      canvasSnapshotTimerRef.current = null;
+    }, 1200);
+  }, [handleCaptureSnapshot]);
+
+  const handleRestoreSnapshot = useCallback(
+    (snapshot: FlameSnapshot) => {
+      applyFlameInPlace(snapshot.flame);
+      const preferredId = snapshot.selectedTransformId;
+      if (
+        preferredId &&
+        (snapshot.flame.transforms.some((t) => t.id === preferredId) ||
+          snapshot.flame.finalTransforms.some((t) => t.id === preferredId))
+      ) {
+        setSelectedTransformId(preferredId);
+      }
+      setActiveSnapshotId(snapshot.id);
+    },
+    [applyFlameInPlace]
+  );
+
+  const handleRenameSnapshot = useCallback((id: string, nextLabel: string) => {
+    const cleaned = nextLabel.trim().slice(0, 64);
+    if (!cleaned) return;
+    setSnapshots((prev) =>
+      prev.map((snap) => (snap.id === id ? { ...snap, label: cleaned } : snap))
+    );
+  }, []);
+
+  const handleDeleteSnapshot = useCallback((id: string) => {
+    setSnapshots((prev) => prev.filter((snap) => snap.id !== id));
+    setActiveSnapshotId((curr) => (curr === id ? null : curr));
+  }, []);
+
+  const handleClearSnapshots = useCallback(() => {
+    setSnapshots([]);
+    setActiveSnapshotId(null);
+  }, []);
+
+  const hasUnsavedSnapshotEdits = useMemo(() => {
+    if (!activeSnapshotId) return false;
+    const activeSnap = snapshots.find((s) => s.id === activeSnapshotId);
+    if (!activeSnap) return false;
+    const snapSig = serializeFlameState({
+      transforms: activeSnap.flame.transforms,
+      finalTransforms: activeSnap.flame.finalTransforms,
+      camera: activeSnap.flame.camera,
+      toneMapping: activeSnap.flame.toneMapping,
+      gradientStops: activeSnap.flame.gradientStops,
+      coloringMode: activeSnap.flame.coloringMode ?? 'ifs',
+      colorScale: activeSnap.flame.colorScale ?? 1.0,
+      transparentBackground: activeSnap.flame.transparentBackground,
+      postProcess: clonePostProcessSettings(activeSnap.flame.postProcess),
+    });
+    return snapSig !== getCurrentFlameSignature();
+  }, [activeSnapshotId, getCurrentFlameSignature, snapshots]);
 
   const handleApplyScriptResult = useCallback(
     (
@@ -881,12 +974,15 @@ export default function App() {
   }, []);
 
   const handleSaveNewFlame = useCallback(
-    (name: string) => {
+    (name: string): boolean => {
       const id = `saved-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const entry = buildCurrentFlameSnapshot(id, name);
-      commitSavedFlames([entry, ...savedFlames]);
+      const ok = commitSavedFlames([entry, ...savedFlames]);
       setActivePresetId(entry.id);
+      setCustomFlameName(entry.name);
+      setBaselineFlameName(entry.name);
       baselineSignatureRef.current = getCurrentFlameSignature();
+      return ok;
     },
     [buildCurrentFlameSnapshot, commitSavedFlames, getCurrentFlameSignature, savedFlames]
   );
@@ -899,6 +995,8 @@ export default function App() {
       const next = [updated, ...savedFlames.filter((f) => f.id !== id)];
       const ok = commitSavedFlames(next);
       setActivePresetId(id);
+      setCustomFlameName(updated.name);
+      setBaselineFlameName(updated.name);
       baselineSignatureRef.current = getCurrentFlameSignature();
       return ok;
     },
@@ -909,7 +1007,7 @@ export default function App() {
 
   const handleQuickUpdateSave = useCallback(() => {
     if (!activeSavedFlame) return;
-    const ok = handleOverwriteSavedFlame(activeSavedFlame.id);
+    const ok = handleOverwriteSavedFlame(activeSavedFlame.id, activeFlameName);
     if (!ok) return;
     setQuickSaveSuccess(true);
     if (quickSaveTimerRef.current !== null) {
@@ -919,7 +1017,34 @@ export default function App() {
       setQuickSaveSuccess(false);
       quickSaveTimerRef.current = null;
     }, 1800);
-  }, [activeSavedFlame, handleOverwriteSavedFlame]);
+  }, [activeFlameName, activeSavedFlame, handleOverwriteSavedFlame]);
+
+  const handleSaveRenamedToLibrary = useCallback((): boolean => {
+    return handleSaveNewFlame(activeFlameName);
+  }, [activeFlameName, handleSaveNewFlame]);
+
+  const handleRenameSavedFlame = useCallback(
+    (id: string, nextName: string): boolean => {
+      const cleaned = nextName.trim().slice(0, 64);
+      if (!cleaned) return false;
+      const existing = savedFlames.find((f) => f.id === id);
+      if (!existing) return false;
+      if (existing.name === cleaned) return true;
+
+      const next = savedFlames.map((f) =>
+        f.id === id ? { ...f, name: cleaned } : f
+      );
+      const ok = commitSavedFlames(next);
+      if (id === activePresetId) {
+        setBaselineFlameName(cleaned);
+        if (customFlameName.trim() === existing.name) {
+          setCustomFlameName(cleaned);
+        }
+      }
+      return ok;
+    },
+    [activePresetId, commitSavedFlames, customFlameName, savedFlames]
+  );
 
   const handleDeleteSavedFlame = useCallback(
     (id: string) => {
@@ -967,6 +1092,7 @@ export default function App() {
   const handleClearLibrary = useCallback(() => {
     if (activeSavedFlame) {
       setCustomFlameName(activeSavedFlame.name);
+      setBaselineFlameName(activeSavedFlame.name);
     }
     commitSavedFlames([]);
   }, [activeSavedFlame, commitSavedFlames]);
@@ -1395,6 +1521,7 @@ export default function App() {
   const handleCloseHelpModal = useCallback(() => setHelpModalOpen(false), []);
   const handleCloseBatchModal = useCallback(() => setBatchModalOpen(false), []);
   const handleCloseScriptsModal = useCallback(() => setScriptsModalOpen(false), []);
+  const handleCloseSnapshotModal = useCallback(() => setSnapshotModalOpen(false), []);
 
   const resolveExportTargetSamples = useCallback(
     (rawInput: string): number => {
@@ -1631,7 +1758,10 @@ export default function App() {
       <TopBar
         presets={FLAME_PRESETS}
         activePresetId={activePresetId}
-        activeFlameName={activeFlameName}
+        flameName={customFlameName}
+        baselineFlameName={baselineFlameName}
+        onChangeFlameName={setCustomFlameName}
+        onSaveToCurrentLibrary={handleSaveRenamedToLibrary}
         isActiveFlameSaved={savedFlames.some((f) => f.id === activePresetId)}
         savedCount={savedFlames.length}
         generatorType={generatorType}
@@ -1658,6 +1788,9 @@ export default function App() {
           setStorageError(null);
           setSavedModalOpen(true);
         }}
+        snapshotCount={snapshots.length}
+        onCaptureSnapshot={handleCaptureSnapshot}
+        onOpenSnapshotHistoryModal={() => setSnapshotModalOpen(true)}
         onOpenImportFlameModal={() => setImportFlameModalOpen(true)}
         onExportFlameXml={handleExportFlameXml}
         onOpenExportPngModal={() => {
@@ -2003,6 +2136,29 @@ export default function App() {
             </div>
 
             <div className="shrink-0 flex items-center gap-1.5">
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={handleCanvasSnapshot}
+                title="Capture state snapshot with thumbnail"
+                className={`pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md backdrop-blur-sm border shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  canvasSnapshotFeedback
+                    ? 'bg-emerald-950/90 border-emerald-500/60 text-emerald-300'
+                    : 'bg-[#0e1117]/90 hover:bg-[#1a202d] border-[#252c3b] hover:border-amber-500/50 text-slate-200 hover:text-amber-300'
+                }`}
+              >
+                {canvasSnapshotFeedback ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-400 shrink-0" />
+                    Captured
+                  </>
+                ) : (
+                  <>
+                    <CameraIcon className="w-3 h-3 text-amber-400 shrink-0" />
+                    Snapshot
+                  </>
+                )}
+              </button>
               <button
                 type="button"
                 onPointerDown={(e) => e.stopPropagation()}
@@ -2357,6 +2513,7 @@ export default function App() {
         onClose={handleCloseSavedModal}
         onSaveNew={handleSaveNewFlame}
         onOverwrite={handleOverwriteSavedFlame}
+        onRename={handleRenameSavedFlame}
         onLoad={requestFlameSwitch}
         onDelete={handleDeleteSavedFlame}
         onExportCurrentJson={handleExportCurrentJson}
@@ -2405,6 +2562,18 @@ export default function App() {
         onSaveAsNew={handleConfirmSwitchSaveAsNew}
         onDiscard={handleConfirmSwitchDiscard}
         onCancel={handleCancelFlameSwitch}
+      />
+      <SnapshotHistoryModal
+        open={snapshotModalOpen}
+        snapshots={snapshots}
+        activeSnapshotId={activeSnapshotId}
+        hasUnsavedSnapshotEdits={hasUnsavedSnapshotEdits}
+        onClose={handleCloseSnapshotModal}
+        onCaptureSnapshot={handleCaptureSnapshot}
+        onRestoreSnapshot={handleRestoreSnapshot}
+        onRenameSnapshot={handleRenameSnapshot}
+        onDeleteSnapshot={handleDeleteSnapshot}
+        onClearSnapshots={handleClearSnapshots}
       />
     </div>
   );
