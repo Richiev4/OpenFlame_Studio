@@ -236,7 +236,8 @@ const VariationParamSubPanel: React.FC<VariationParamSubPanelProps> = ({
     variationId === 'mobius' ||
     variationId === 'crop' ||
     variationId === 'lazysusan' ||
-    variationId === 'wedge_julia';
+    variationId === 'wedge_julia' ||
+    variationId === 'waves2_3d';
 
   let fields: React.ReactNode;
   switch (variationId) {
@@ -349,6 +350,33 @@ const VariationParamSubPanel: React.FC<VariationParamSubPanelProps> = ({
       break;
     case 'flux':
       fields = renderParamFields(transformId, 'flux', allParams.flux, onUpdateVariationParam);
+      break;
+    case 'torus3d':
+      fields = renderParamFields(transformId, 'torus3d', allParams.torus3d, onUpdateVariationParam);
+      break;
+    case 'julian3d':
+      fields = renderParamFields(
+        transformId,
+        'julian3d',
+        allParams.julian3d,
+        onUpdateVariationParam
+      );
+      break;
+    case 'waves2_3d':
+      fields = renderParamFields(
+        transformId,
+        'waves2_3d',
+        allParams.waves2_3d,
+        onUpdateVariationParam
+      );
+      break;
+    case 'splits3d':
+      fields = renderParamFields(
+        transformId,
+        'splits3d',
+        allParams.splits3d,
+        onUpdateVariationParam
+      );
       break;
   }
 

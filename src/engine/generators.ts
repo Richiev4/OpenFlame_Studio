@@ -1,6 +1,7 @@
 import type {
   AffineMatrix,
   Camera,
+  ColoringMode,
   FlamePreset,
   GradientStop,
   MobiusParams,
@@ -21,7 +22,6 @@ import {
 } from './gradient';
 import {
   createRandomFinalTransform,
-  injectRandomVariation,
   type RandomBatchOptions,
 } from './randomizer';
 import {
@@ -45,13 +45,21 @@ export type GeneratorType =
   | 'bokeh-bubbles'
   | 'kaleidoscope'
   | 'kleinian-mobius'
-  | 'spiral-vortex';
+  | 'spiral-vortex'
+  | 'volumetric-3d'
+  | 'hyperbolic-lattice'
+  | 'elliptic-mandala';
 
 type ConcreteGeneratorType = Exclude<GeneratorType, 'random-all'>;
 
 interface GeneratedRecipe {
   transforms: Transform[];
   finalTransforms: Transform[];
+  cameraOverrides?: Pick<
+    Camera,
+    'camPitch' | 'camYaw' | 'camPerspective' | 'camDOF' | 'camZFocus'
+  >;
+  coloringMode?: ColoringMode;
 }
 
 export interface GeneratorOption {
@@ -70,6 +78,9 @@ export const GENERATOR_OPTIONS: readonly GeneratorOption[] = [
   { id: 'kaleidoscope', label: 'Kaleidoscope' },
   { id: 'kleinian-mobius', label: 'Kleinian Mobius' },
   { id: 'spiral-vortex', label: 'Spiral Vortex' },
+  { id: 'volumetric-3d', label: '3D Volumetric Sculpture' },
+  { id: 'hyperbolic-lattice', label: 'Poincare Hyperbolic Lattice' },
+  { id: 'elliptic-mandala', label: 'Elliptic & Wedge Mandala' },
 ];
 
 const CONCRETE_GENERATORS: readonly ConcreteGeneratorType[] = [
@@ -82,17 +93,23 @@ const CONCRETE_GENERATORS: readonly ConcreteGeneratorType[] = [
   'kaleidoscope',
   'kleinian-mobius',
   'spiral-vortex',
+  'volumetric-3d',
+  'hyperbolic-lattice',
+  'elliptic-mandala',
 ];
 
-const BATCH_ARCHETYPES: readonly ConcreteGeneratorType[] = [
+const BATCH_2D_ARCHETYPES: readonly ConcreteGeneratorType[] = [
   'flower',
   'heart',
   'mandala',
   'julian-lace',
   'gnarl',
   'bokeh-bubbles',
+  'kaleidoscope',
   'kleinian-mobius',
   'spiral-vortex',
+  'hyperbolic-lattice',
+  'elliptic-mandala',
 ];
 
 const NAME_ADJECTIVES: readonly string[] = [
@@ -122,6 +139,9 @@ const GENERATOR_NOUNS: Record<ConcreteGeneratorType, readonly string[]> = {
   kaleidoscope: ['Kaleidoscope', 'Starburst', 'Prism', 'Facet'],
   'kleinian-mobius': ['Kleinian', 'Mobius', 'Lattice', 'Inversion'],
   'spiral-vortex': ['Vortex', 'Spiral', 'Cyclone', 'Helix'],
+  'volumetric-3d': ['Sculpture', 'Torus', 'Monolith', 'Relic'],
+  'hyperbolic-lattice': ['Poincare', 'Hypergrid', 'Tessellation', 'Disk'],
+  'elliptic-mandala': ['Elliptic', 'Wedge', 'Compass', 'Mandala'],
 };
 
 const KALEIDOSCOPE_VARIATIONS: readonly VariationId[] = [
@@ -136,6 +156,66 @@ const KALEIDOSCOPE_VARIATIONS: readonly VariationId[] = [
   'rings2',
   'splits',
   'bwraps',
+  'hypertile1',
+  'hypertile2',
+  'elliptic',
+  'lazysusan',
+  'wedge',
+  'wedge_julia',
+  'whorl',
+  'auger',
+  'flower',
+  'escher',
+  'flux',
+];
+
+const CURATED_RANDOM_VARIATIONS: readonly VariationId[] = [
+  'sinusoidal',
+  'spherical',
+  'swirl',
+  'julia',
+  'bubble',
+  'eyefish',
+  'horseshoe',
+  'spiral',
+  'diamond',
+  'handkerchief',
+  'disc',
+  'fisheye',
+  'glynnia',
+  'loonie',
+  'scry',
+  'julian',
+  'juliascope',
+  'curl',
+  'waves2',
+  'ngon',
+  'mobius',
+  'splits',
+  'fan2',
+  'rings2',
+  'bwraps',
+  'hypertile1',
+  'hypertile2',
+  'elliptic',
+  'lazysusan',
+  'wedge',
+  'wedge_julia',
+  'whorl',
+  'auger',
+  'flower',
+  'escher',
+  'flux',
+];
+
+const MUTATABLE_3D_VARIATIONS: readonly VariationId[] = [
+  'zcone',
+  'hemisphere',
+  'torus3d',
+  'julian3d',
+  'waves2_3d',
+  'post_rotate_x',
+  'post_rotate_y',
 ];
 
 function randRange(min: number, max: number): number {
@@ -169,6 +249,147 @@ function buildVariationWeights(
     }
   }
   return weights;
+}
+
+function pickHyperbolicPQ(): { p: number; q: number } {
+  const p = randInt(3, 5);
+  const minQ = p === 3 ? 7 : 5;
+  const q = randInt(minQ, 8);
+  return { p, q };
+}
+
+function createCuratedVariationParams(
+  overrides?: Parameters<typeof createDefaultVariationParams>[0]
+): VariationParams {
+  const hyper1 = pickHyperbolicPQ();
+  const hyper2 = pickHyperbolicPQ();
+  const wedgeJuliaPower = randInt(3, 6) * (Math.random() < 0.25 ? -1 : 1);
+  const julianPower = randInt(3, 6) * (Math.random() < 0.3 ? -1 : 1);
+
+  return createDefaultVariationParams({
+    julian: {
+      power: julianPower,
+      dist: round3(randRange(0.85, 1.35)),
+    },
+    juliascope: {
+      power: julianPower,
+      dist: round3(randRange(0.85, 1.35)),
+    },
+    curl: {
+      c1: round3(randRange(-0.5, 0.5)),
+      c2: round3(randRange(-0.22, 0.22)),
+    },
+    waves2: {
+      freqx: round3(randRange(1.5, 4.0)),
+      freqy: round3(randRange(1.5, 4.0)),
+      scalex: round3(randRange(0.1, 0.26)),
+      scaley: round3(randRange(0.1, 0.26)),
+    },
+    ngon: {
+      power: round3(randRange(1.6, 2.5)),
+      sides: randInt(3, 8),
+      corners: round3(randRange(0.7, 1.4)),
+      circle: round3(randRange(0.7, 1.25)),
+    },
+    splits: {
+      x: round3(randRange(-0.45, 0.45)),
+      y: round3(randRange(-0.45, 0.45)),
+    },
+    fan2: {
+      x: round3(randRange(0.18, 0.78)),
+      y: round3(randRange(-1.1, 1.1)),
+    },
+    rings2: {
+      val: round3(randRange(0.2, 0.7)),
+    },
+    bwraps: {
+      cellsize: round3(randRange(0.6, 1.35)),
+      space: round3(randRange(-0.3, 0.4)),
+      gain: round3(randRange(1.2, 2.8)),
+    },
+    hypertile1: hyper1,
+    hypertile2: hyper2,
+    lazysusan: {
+      space: round3(randRange(-0.25, 0.35)),
+      twist: round3(randRange(-1.8, 1.8)),
+      spin: round3(randRange(-1.5, 1.5)),
+      x: round3(randRange(-0.35, 0.35)),
+      y: round3(randRange(-0.35, 0.35)),
+    },
+    wedge: {
+      angle: round3(randRange(0.25, 1.35)),
+      hole: round3(randRange(-0.18, 0.32)),
+      count: randInt(3, 7),
+      swirl: round3(randRange(-0.75, 0.75)),
+    },
+    wedge_julia: {
+      angle: round3(randRange(0.25, 1.2)),
+      hole: round3(randRange(-0.12, 0.28)),
+      count: randInt(3, 6),
+      swirl: round3(randRange(-0.6, 0.6)),
+      power: wedgeJuliaPower,
+      dist: round3(randRange(0.85, 1.35)),
+    },
+    whorl: {
+      inside: round3(randRange(0.2, 1.15) * (Math.random() < 0.5 ? 1 : -1)),
+      outside: round3(randRange(0.2, 1.15) * (Math.random() < 0.5 ? 1 : -1)),
+    },
+    auger: {
+      sym: round3(randRange(-0.75, 0.75)),
+      weight: round3(randRange(0.25, 0.72)),
+      freq: round3(randRange(2.5, 6.8)),
+      scale: round3(randRange(0.12, 0.38)),
+    },
+    flower: {
+      petals: randInt(4, 8),
+      holes: round3(randRange(0.05, 0.42)),
+    },
+    escher: {
+      beta: round3(randRange(-1.05, 1.05)),
+    },
+    flux: {
+      spread: round3(randRange(0.2, 1.15)),
+    },
+    ...overrides,
+  });
+}
+
+function injectCuratedVariation(transforms: readonly Transform[]): Transform[] {
+  if (transforms.length === 0) return [];
+
+  const candidateIndices: number[] = [];
+  for (let i = 0; i < transforms.length; i++) {
+    if (!transforms[i].name?.startsWith('Symmetry')) {
+      candidateIndices.push(i);
+    }
+  }
+  const targetIndex =
+    candidateIndices.length > 0
+      ? pickOne(candidateIndices)
+      : randInt(0, transforms.length - 1);
+
+  const extraVar = pickOne(CURATED_RANDOM_VARIATIONS);
+  const blendWeight = round3(randRange(0.18, 0.44));
+  const randomParams = createCuratedVariationParams();
+
+  return transforms.map((t, idx) => {
+    if (idx !== targetIndex) return t;
+    const nextWeights = {
+      ...t.variationWeights,
+      [extraVar]: round3(Math.max(t.variationWeights[extraVar] ?? 0, blendWeight)),
+    };
+    const nextParams = cloneVariationParams(t.variationParams);
+    if (isParameterizedVariation(extraVar)) {
+      const key = extraVar as keyof VariationParams;
+      (nextParams as Record<keyof VariationParams, VariationParams[keyof VariationParams]>)[key] =
+        randomParams[key];
+    }
+    return {
+      ...t,
+      variationWeights: nextWeights,
+      variationParams: nextParams,
+    };
+  });
 }
 
 function createContractiveAffine(
@@ -813,7 +1034,7 @@ function createKaleidoscopeTransforms(prefix: string): Transform[] {
       weight: round3(randRange(0.55, 1.15)),
       colorIndex: round3((i + 0.5) / baseCount),
       variationWeights: buildVariationWeights(weights),
-      variationParams: createDefaultVariationParams({
+      variationParams: createCuratedVariationParams({
         ngon: {
           power: round3(randRange(1.6, 2.6)),
           sides: ngonSides,
@@ -1019,6 +1240,325 @@ function createSpiralVortexTransforms(prefix: string): Transform[] {
   return transforms;
 }
 
+function createVolumetric3dRecipe(prefix: string): GeneratedRecipe {
+  const primaryChoice = pickOne<'julian3d' | 'torus3d' | 'hemisphere'>([
+    'julian3d',
+    'torus3d',
+    'hemisphere',
+  ]);
+  const companionChoice: VariationId =
+    primaryChoice === 'julian3d'
+      ? pickOne(['torus3d', 'hemisphere', 'zcone'])
+      : primaryChoice === 'torus3d'
+        ? pickOne(['julian3d', 'hemisphere', 'waves2_3d'])
+        : pickOne(['julian3d', 'torus3d', 'zcone']);
+
+  const julian3dParams = {
+    power: pickOne([3, 4, 5, 6, -3, -4]),
+    dist: round3(randRange(0.85, 1.3)),
+    zpower: round3(randRange(0.7, 1.45)),
+  };
+  const torus3dParams = {
+    majorRadius: round3(randRange(0.95, 1.55)),
+    minorRadius: round3(randRange(0.32, 0.62)),
+  };
+  const waves2_3dParams = {
+    freqx: round3(randRange(1.8, 3.6)),
+    freqy: round3(randRange(1.8, 3.6)),
+    freqz: round3(randRange(1.8, 3.6)),
+    scalex: round3(randRange(0.12, 0.28)),
+    scaley: round3(randRange(0.12, 0.28)),
+    scalez: round3(randRange(0.12, 0.28)),
+  };
+  const curl3dParams = {
+    c1: round3(randRange(-0.24, 0.24)),
+    c2: round3(randRange(-0.2, 0.2)),
+    c3: round3(randRange(-0.2, 0.2)),
+  };
+
+  const shared3dParams = createDefaultVariationParams({
+    julian3d: julian3dParams,
+    torus3d: torus3dParams,
+    waves2_3d: waves2_3dParams,
+    curl3d: curl3dParams,
+  });
+
+  const primaryWeights: Partial<Record<VariationId, number>> = {
+    [primaryChoice]: round3(randRange(0.78, 1.02)),
+    post_rotate_x: round3(randRange(0.12, 0.28)),
+  };
+  if (primaryChoice === 'torus3d') {
+    primaryWeights.linear = round3(randRange(0.08, 0.2));
+  } else {
+    primaryWeights.zcone = round3(randRange(0.08, 0.22));
+  }
+
+  const transforms: Transform[] = [
+    {
+      id: `${prefix}-t1`,
+      name: `3D ${primaryChoice}`,
+      ...createContractiveAffine(0.62, 0.84, 0.24, {
+        allowMirror: false,
+        maxShear: 0.08,
+      }),
+      weight: round3(randRange(1.15, 1.65)),
+      colorIndex: round3(randRange(0.14, 0.34)),
+      variationWeights: buildVariationWeights(primaryWeights),
+      variationParams: shared3dParams,
+      postTransform: createIdentityAffine(),
+      postTransformEnabled: false,
+    },
+    {
+      id: `${prefix}-t2`,
+      name: `3D ${companionChoice}`,
+      ...createContractiveAffine(0.48, 0.74, 0.36, {
+        allowMirror: true,
+        maxShear: 0.1,
+      }),
+      weight: round3(randRange(0.6, 1.05)),
+      colorIndex: round3(randRange(0.54, 0.78)),
+      variationWeights: buildVariationWeights({
+        [companionChoice]: round3(randRange(0.62, 0.94)),
+        post_rotate_y: round3(randRange(-0.18, 0.18)),
+        linear: round3(randRange(0.06, 0.16)),
+      }),
+      variationParams: shared3dParams,
+      postTransform: createIdentityAffine(),
+      postTransformEnabled: false,
+    },
+    {
+      id: `${prefix}-t3`,
+      name: '3D Depth Ribbon',
+      ...createContractiveAffine(0.36, 0.62, 0.38, {
+        allowMirror: false,
+        maxShear: 0.08,
+      }),
+      weight: round3(randRange(0.32, 0.62)),
+      colorIndex: round3(randRange(0.84, 0.96)),
+      variationWeights: buildVariationWeights({
+        [Math.random() < 0.5 ? 'bubble3d' : 'curl3d']: round3(randRange(0.45, 0.78)),
+        ztranslate: round3(randRange(-0.22, 0.28)),
+        post_rotate_x: round3(randRange(0.12, 0.24)),
+      }),
+      variationParams: shared3dParams,
+      postTransform: createIdentityAffine(),
+      postTransformEnabled: false,
+    },
+  ];
+
+  return {
+    transforms,
+    finalTransforms: [],
+    cameraOverrides: {
+      camPitch: round3(randRange(38, 62)),
+      camYaw: round3(randRange(-45, 45)),
+      camPerspective: round3(randRange(0.28, 0.42)),
+      camDOF: round3(randRange(0.08, 0.18)),
+      camZFocus: 0,
+    },
+    coloringMode: 'z-depth',
+  };
+}
+
+function createHyperbolicLatticeRecipe(prefix: string): GeneratedRecipe {
+  const hyperVar: 'hypertile1' | 'hypertile2' =
+    Math.random() < 0.5 ? 'hypertile1' : 'hypertile2';
+  const companionVar: 'mobius' | 'julian' = Math.random() < 0.5 ? 'mobius' : 'julian';
+  const hyperParams = pickHyperbolicPQ();
+  const baseMobius: MobiusParams = {
+    re_a: round3(randRange(0.75, 1.12)),
+    im_a: round3(randRange(-0.32, 0.32)),
+    re_b: round3(randRange(-0.48, 0.48)),
+    im_b: round3(randRange(-0.38, 0.38)),
+    re_c: round3(randRange(-0.38, 0.38)),
+    im_c: round3(randRange(-0.32, 0.32)),
+    re_d: round3(randRange(0.75, 1.12)),
+    im_d: round3(randRange(-0.32, 0.32)),
+  };
+  const sharedParams = createDefaultVariationParams({
+    hypertile1: hyperParams,
+    hypertile2: hyperParams,
+    mobius: baseMobius,
+    julian: {
+      power: pickOne([3, 4, 5, 6, -3, -4]),
+      dist: round3(randRange(0.85, 1.32)),
+    },
+  });
+
+  const transforms: Transform[] = [
+    {
+      id: `${prefix}-t1`,
+      name: hyperVar === 'hypertile1' ? 'Hypertile I Core' : 'Hypertile II Core',
+      ...createContractiveAffine(0.72, 0.92, 0.18, {
+        allowMirror: false,
+        maxShear: 0.06,
+      }),
+      weight: round3(randRange(1.1, 1.58)),
+      colorIndex: round3(randRange(0.05, 0.18)),
+      colorSpeed: round3(randRange(-0.82, -0.48)),
+      variationWeights: buildVariationWeights({
+        [hyperVar]: round3(randRange(0.84, 1.05)),
+        linear: round3(randRange(0.03, 0.1)),
+      }),
+      variationParams: sharedParams,
+      postTransform: createIdentityAffine(),
+      postTransformEnabled: false,
+    },
+    {
+      id: `${prefix}-t2`,
+      name: companionVar === 'mobius' ? 'Mobius Inversion' : 'Julian Orbit',
+      ...createContractiveAffine(0.56, 0.8, 0.28, {
+        allowMirror: false,
+        maxShear: 0.08,
+      }),
+      weight: round3(randRange(0.65, 1.1)),
+      colorIndex: round3(randRange(0.52, 0.68)),
+      colorSpeed: round3(randRange(0.35, 0.72)),
+      variationWeights: buildVariationWeights({
+        [companionVar]: round3(randRange(0.74, 0.98)),
+        spherical: round3(randRange(0.08, 0.22)),
+      }),
+      variationParams: sharedParams,
+      postTransform: createIdentityAffine(),
+      postTransformEnabled: false,
+    },
+    {
+      id: `${prefix}-t3`,
+      name: 'Poincare Boundary',
+      ...createContractiveAffine(0.42, 0.68, 0.34, {
+        allowMirror: true,
+        maxShear: 0.1,
+      }),
+      weight: round3(randRange(0.34, 0.66)),
+      colorIndex: round3(randRange(0.86, 0.97)),
+      colorSpeed: round3(randRange(-0.75, -0.38)),
+      variationWeights: buildVariationWeights({
+        [hyperVar === 'hypertile1' ? 'hypertile2' : 'hypertile1']: round3(
+          randRange(0.55, 0.85)
+        ),
+        linear: round3(randRange(0.06, 0.16)),
+      }),
+      variationParams: sharedParams,
+      postTransform: createIdentityAffine(),
+      postTransformEnabled: false,
+    },
+  ];
+
+  return {
+    transforms,
+    finalTransforms: [],
+  };
+}
+
+function createEllipticMandalaRecipe(prefix: string): GeneratedRecipe {
+  const useEllipticSplits = Math.random() < 0.5;
+  const order = pickOne([4, 5, 6, 8]);
+  const baseAngle = randRange(0, Math.PI * 2);
+
+  const sharedParams = createDefaultVariationParams({
+    splits: {
+      x: round3(randRange(0.14, 0.4) * (Math.random() < 0.5 ? 1 : -1)),
+      y: round3(randRange(0.14, 0.4) * (Math.random() < 0.5 ? 1 : -1)),
+    },
+    wedge_julia: {
+      angle: round3(randRange(0.28, 1.12)),
+      hole: round3(randRange(-0.1, 0.24)),
+      count: randInt(3, 6),
+      swirl: round3(randRange(-0.55, 0.55)),
+      power: randInt(3, 6) * (Math.random() < 0.25 ? -1 : 1),
+      dist: round3(randRange(0.85, 1.32)),
+    },
+    curl: {
+      c1: round3(randRange(-0.52, 0.52)),
+      c2: round3(randRange(-0.22, 0.22)),
+    },
+  });
+
+  const baseTransforms: Transform[] = useEllipticSplits
+    ? [
+        {
+          id: `${prefix}-t1`,
+          name: 'Elliptic Core',
+          ...createContractiveAffine(0.6, 0.82, 0.28, {
+            allowMirror: false,
+            maxShear: 0.08,
+            angle: baseAngle,
+          }),
+          weight: round3(randRange(1.1, 1.55)),
+          colorIndex: round3(randRange(0.14, 0.34)),
+          variationWeights: buildVariationWeights({
+            elliptic: round3(randRange(0.75, 1.0)),
+            linear: round3(randRange(0.06, 0.18)),
+          }),
+          variationParams: sharedParams,
+          postTransform: createIdentityAffine(),
+          postTransformEnabled: false,
+        },
+        {
+          id: `${prefix}-t2`,
+          name: 'Splits Symmetry',
+          ...createContractiveAffine(0.46, 0.72, 0.32, {
+            allowMirror: true,
+            maxShear: 0.08,
+            angle: baseAngle + Math.PI / order,
+          }),
+          weight: round3(randRange(0.6, 0.98)),
+          colorIndex: round3(randRange(0.62, 0.88)),
+          variationWeights: buildVariationWeights({
+            splits: round3(randRange(0.72, 0.96)),
+            elliptic: round3(randRange(0.14, 0.32)),
+          }),
+          variationParams: sharedParams,
+          postTransform: createIdentityAffine(),
+          postTransformEnabled: false,
+        },
+      ]
+    : [
+        {
+          id: `${prefix}-t1`,
+          name: 'Wedge Julia Core',
+          ...createContractiveAffine(0.62, 0.84, 0.26, {
+            allowMirror: false,
+            maxShear: 0.08,
+            angle: baseAngle,
+          }),
+          weight: round3(randRange(1.15, 1.58)),
+          colorIndex: round3(randRange(0.14, 0.34)),
+          variationWeights: buildVariationWeights({
+            wedge_julia: round3(randRange(0.78, 1.02)),
+            linear: round3(randRange(0.05, 0.14)),
+          }),
+          variationParams: sharedParams,
+          postTransform: createIdentityAffine(),
+          postTransformEnabled: false,
+        },
+        {
+          id: `${prefix}-t2`,
+          name: 'Curl Filigree',
+          ...createContractiveAffine(0.46, 0.72, 0.34, {
+            allowMirror: true,
+            maxShear: 0.1,
+            angle: baseAngle + Math.PI / order,
+          }),
+          weight: round3(randRange(0.55, 0.95)),
+          colorIndex: round3(randRange(0.62, 0.88)),
+          variationWeights: buildVariationWeights({
+            curl: round3(randRange(0.68, 0.96)),
+            linear: round3(randRange(0.08, 0.2)),
+          }),
+          variationParams: sharedParams,
+          postTransform: createIdentityAffine(),
+          postTransformEnabled: false,
+        },
+      ];
+
+  return {
+    transforms: applySymmetry(baseTransforms, order, Math.random() < 0.35),
+    finalTransforms: [],
+    coloringMode: 'radial',
+  };
+}
+
 function buildRecipeForType(
   type: ConcreteGeneratorType,
   prefix: string
@@ -1042,12 +1582,24 @@ function buildRecipeForType(
       return { transforms: createKleinianMobiusTransforms(prefix), finalTransforms: [] };
     case 'spiral-vortex':
       return { transforms: createSpiralVortexTransforms(prefix), finalTransforms: [] };
+    case 'volumetric-3d':
+      return createVolumetric3dRecipe(prefix);
+    case 'hyperbolic-lattice':
+      return createHyperbolicLatticeRecipe(prefix);
+    case 'elliptic-mandala':
+      return createEllipticMandalaRecipe(prefix);
   }
 }
 
 function compileProbeTransform(t: Transform, cumulativeWeight: number) {
   const activeVariations = Object.entries(t.variationWeights)
-    .filter(([, w]) => w !== 0 && Number.isFinite(w))
+    .filter(
+      ([id, w]) =>
+        w !== 0 &&
+        Number.isFinite(w) &&
+        id !== 'post_rotate_x' &&
+        id !== 'post_rotate_y'
+    )
     .map(([id, weight]) => ({
       fn: VARIATION_MAP[id as VariationId],
       weight,
@@ -1058,12 +1610,15 @@ function compileProbeTransform(t: Transform, cumulativeWeight: number) {
     params: cloneVariationParams(t.variationParams),
     cumulativeWeight,
     variations: activeVariations,
+    postRotateXWeight: t.variationWeights.post_rotate_x ?? 0,
+    postRotateYWeight: t.variationWeights.post_rotate_y ?? 0,
   };
 }
 
 function autoFrameTransforms(
   transforms: readonly Transform[],
-  finalTransforms: readonly Transform[] = []
+  finalTransforms: readonly Transform[] = [],
+  camera3D?: Pick<Camera, 'camPitch' | 'camYaw' | 'camPerspective'>
 ): Camera | null {
   let totalWeight = 0;
   const compiled = transforms
@@ -1141,6 +1696,24 @@ function autoFrameTransforms(
       ny += variations[v].weight * tmp.y;
       nz += variations[v].weight * tmp.z;
     }
+    if (entry.postRotateXWeight !== 0) {
+      const angle = entry.postRotateXWeight * Math.PI;
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+      const ry = ny * cosA - nz * sinA;
+      const rz = ny * sinA + nz * cosA;
+      ny = ry;
+      nz = rz;
+    }
+    if (entry.postRotateYWeight !== 0) {
+      const angle = entry.postRotateYWeight * Math.PI;
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+      const rx = nx * cosA + nz * sinA;
+      const rz = -nx * sinA + nz * cosA;
+      nx = rx;
+      nz = rz;
+    }
     if ((t.variationWeights.flatten ?? 0) !== 0) {
       nz = 0;
     }
@@ -1204,6 +1777,24 @@ function autoFrameTransforms(
             fy += compiledFinal.variations[v].weight * tmp.y;
             fz += compiledFinal.variations[v].weight * tmp.z;
           }
+          if (compiledFinal.postRotateXWeight !== 0) {
+            const angle = compiledFinal.postRotateXWeight * Math.PI;
+            const cosA = Math.cos(angle);
+            const sinA = Math.sin(angle);
+            const ry = fy * cosA - fz * sinA;
+            const rz = fy * sinA + fz * cosA;
+            fy = ry;
+            fz = rz;
+          }
+          if (compiledFinal.postRotateYWeight !== 0) {
+            const angle = compiledFinal.postRotateYWeight * Math.PI;
+            const cosA = Math.cos(angle);
+            const sinA = Math.sin(angle);
+            const rx = fx * cosA + fz * sinA;
+            const rz = -fx * sinA + fz * cosA;
+            fx = rx;
+            fz = rz;
+          }
           if ((ft.variationWeights.flatten ?? 0) !== 0) {
             fz = 0;
           }
@@ -1242,8 +1833,32 @@ function autoFrameTransforms(
         }
       }
 
-      xs.push(plotX);
-      ys.push(plotY);
+      const pitchRad = ((camera3D?.camPitch ?? 0) * Math.PI) / 180;
+      const yawRad = ((camera3D?.camYaw ?? 0) * Math.PI) / 180;
+      const perspective = Math.max(0, Math.min(1, camera3D?.camPerspective ?? 0));
+      let projX = plotX;
+      let projY = plotY;
+      if (pitchRad !== 0 || yawRad !== 0 || perspective > 0) {
+        const cosYaw = Math.cos(yawRad);
+        const sinYaw = Math.sin(yawRad);
+        const cosPitch = Math.cos(pitchRad);
+        const sinPitch = Math.sin(pitchRad);
+        const yx = plotX * cosYaw + plotZ * sinYaw;
+        const yz = -plotX * sinYaw + plotZ * cosYaw;
+        const py3 = plotY * cosPitch - yz * sinPitch;
+        const pz3 = plotY * sinPitch + yz * cosPitch;
+        if (perspective > 0) {
+          const denom = Math.max(0.15, 1.0 - pz3 * perspective);
+          projX = yx / denom;
+          projY = py3 / denom;
+        } else {
+          projX = yx;
+          projY = py3;
+        }
+      }
+
+      xs.push(projX);
+      ys.push(projY);
     }
   }
 
@@ -1282,6 +1897,547 @@ function autoFrameTransforms(
   };
 }
 
+interface Curated3DRecipeSpec {
+  label: string;
+  recipe: GeneratedRecipe;
+  brightnessRange: readonly [number, number];
+}
+
+function generate3DGradient(randomizePalette?: boolean): GradientStop[] {
+  if (randomizePalette === false) {
+    return cloneGradientStops(pickOne(GRADIENT_PRESETS).stops);
+  }
+
+  const baseHue = Math.random() * 360;
+  const shiftA = pickOne([48, 64, 132, 165, 205]);
+  const shiftB = pickOne([145, 180, 225, 275]);
+  const tipHue = (baseHue + shiftB + randRange(-18, 22)) % 360;
+
+  const stops: GradientStop[] = [
+    { position: 0.0, color: hslToHex(baseHue, randRange(66, 82), randRange(10, 15)) },
+    {
+      position: 0.24,
+      color: hslToHex(baseHue + randRange(14, 28), randRange(84, 96), randRange(40, 50)),
+    },
+    {
+      position: 0.5,
+      color: hslToHex(baseHue + shiftA, randRange(88, 98), randRange(54, 64)),
+    },
+    {
+      position: 0.76,
+      color: hslToHex(baseHue + shiftB, randRange(90, 98), randRange(66, 76)),
+    },
+    { position: 1.0, color: hslToHex(tipHue, randRange(88, 96), randRange(88, 94)) },
+  ];
+
+  return normalizeGradientStops(stops);
+}
+
+function createLotusBowl3dRecipe(prefix: string): Curated3DRecipeSpec {
+  const julianPower = randInt(5, 8);
+  const curlSign = Math.random() < 0.5 ? 1 : -1;
+  const c1 = round3(randRange(0.2, 0.38) * curlSign);
+  const c2 = round3(randRange(0.08, 0.2) * -curlSign);
+  const hemisphereWeight = round3(randRange(0.65, 0.95));
+
+  const sharedParams = createDefaultVariationParams({
+    curl: { c1, c2 },
+    julian3d: {
+      power: julianPower,
+      dist: 1.0,
+      zpower: 1.2,
+    },
+  });
+
+  const transforms: Transform[] = [
+    {
+      id: `${prefix}-core`,
+      name: 'Lotus Curl Core',
+      ...createContractiveAffine(0.56, 0.72, 0.16, {
+        allowMirror: false,
+        maxShear: 0.06,
+      }),
+      weight: round3(randRange(1.05, 1.38)),
+      colorIndex: round3(randRange(0.05, 0.14)),
+      variationWeights: buildVariationWeights({
+        linear: round3(randRange(0.38, 0.54)),
+        curl: round3(randRange(0.42, 0.58)),
+      }),
+      variationParams: sharedParams,
+      postTransform: createIdentityAffine(),
+      postTransformEnabled: false,
+    },
+    {
+      id: `${prefix}-petals`,
+      name: 'Julian3D Petals',
+      ...createContractiveAffine(0.62, 0.8, 0.2, {
+        allowMirror: false,
+        maxShear: 0.08,
+      }),
+      weight: round3(randRange(1.25, 1.65)),
+      colorIndex: round3(randRange(0.44, 0.58)),
+      variationWeights: buildVariationWeights({
+        julian3d: round3(randRange(0.84, 1.0)),
+        post_rotate_x: round3(randRange(0.05, 0.12)),
+      }),
+      variationParams: sharedParams,
+      postTransform: createIdentityAffine(),
+      postTransformEnabled: false,
+    },
+    {
+      id: `${prefix}-cup`,
+      name: 'Hemisphere Bowl',
+      ...createContractiveAffine(0.5, 0.7, 0.24, {
+        allowMirror: false,
+        maxShear: 0.06,
+      }),
+      weight: round3(randRange(0.68, 0.96)),
+      colorIndex: round3(randRange(0.84, 0.95)),
+      variationWeights: buildVariationWeights({
+        hemisphere: hemisphereWeight,
+      }),
+      variationParams: sharedParams,
+      postTransform: createIdentityAffine(),
+      postTransformEnabled: false,
+    },
+  ];
+
+  return {
+    label: '3D Lotus Bowl',
+    recipe: {
+      transforms,
+      finalTransforms: [],
+      cameraOverrides: {
+        camPitch: round3(randRange(54, 65)),
+        camYaw: round3(randRange(-45, 45)),
+        camPerspective: 0.34,
+        camDOF: 0.06,
+        camZFocus: 0,
+      },
+      coloringMode: 'z-depth',
+    },
+    brightnessRange: [5.0, 6.4],
+  };
+}
+
+function createOrbitalGyroscope3dRecipe(prefix: string): Curated3DRecipeSpec {
+  const rotSignX = Math.random() < 0.5 ? 1 : -1;
+  const rotSignY = Math.random() < 0.5 ? 1 : -1;
+  const tiltX1 = round3(randRange(0.18, 0.32) * rotSignX);
+  const tiltY1 = round3(randRange(0.18, 0.32) * rotSignY);
+  const tiltX2 = round3(randRange(0.18, 0.32) * -rotSignX);
+  const tiltY2 = round3(randRange(0.18, 0.32) * -rotSignY);
+
+  const sharedParams = createDefaultVariationParams({
+    torus3d: {
+      majorRadius: 1.15,
+      minorRadius: 0.4,
+    },
+  });
+
+  const transforms: Transform[] = [
+    {
+      id: `${prefix}-torus`,
+      name: 'Outer Torus Ring',
+      ...createContractiveAffine(0.64, 0.82, 0.14, {
+        allowMirror: false,
+        maxShear: 0.06,
+      }),
+      weight: round3(randRange(1.25, 1.65)),
+      colorIndex: round3(randRange(0.05, 0.16)),
+      variationWeights: buildVariationWeights({
+        torus3d: round3(randRange(0.86, 1.0)),
+        post_rotate_x: tiltX1,
+      }),
+      variationParams: sharedParams,
+      postTransform: createIdentityAffine(),
+      postTransformEnabled: false,
+    },
+    {
+      id: `${prefix}-bubble`,
+      name: 'Orbital Bubble Core',
+      ...createContractiveAffine(0.58, 0.78, 0.18, {
+        allowMirror: false,
+        maxShear: 0.06,
+      }),
+      weight: round3(randRange(0.88, 1.25)),
+      colorIndex: round3(randRange(0.45, 0.6)),
+      variationWeights: buildVariationWeights({
+        bubble3d: round3(randRange(0.76, 0.96)),
+        linear: round3(randRange(0.1, 0.22)),
+        post_rotate_y: tiltY1,
+      }),
+      variationParams: sharedParams,
+      postTransform: createIdentityAffine(),
+      postTransformEnabled: false,
+    },
+    {
+      id: `${prefix}-gimbal`,
+      name: 'Cross Gimbal Ring',
+      ...createContractiveAffine(0.48, 0.68, 0.22, {
+        allowMirror: false,
+        maxShear: 0.08,
+      }),
+      weight: round3(randRange(0.56, 0.88)),
+      colorIndex: round3(randRange(0.84, 0.95)),
+      variationWeights: buildVariationWeights({
+        torus3d: round3(randRange(0.54, 0.78)),
+        bubble3d: round3(randRange(0.22, 0.38)),
+        post_rotate_x: tiltX2,
+        post_rotate_y: tiltY2,
+      }),
+      variationParams: sharedParams,
+      postTransform: createIdentityAffine(),
+      postTransformEnabled: false,
+    },
+  ];
+
+  return {
+    label: '3D Orbital Gyroscope',
+    recipe: {
+      transforms,
+      finalTransforms: [],
+      cameraOverrides: {
+        camPitch: round3(randRange(42, 58)),
+        camYaw: round3(randRange(-38, 38)),
+        camPerspective: 0.32,
+        camDOF: 0.12,
+        camZFocus: 0,
+      },
+      coloringMode: 'ifs',
+    },
+    brightnessRange: [5.0, 6.5],
+  };
+}
+
+function createAscensionHelix3dRecipe(prefix: string): Curated3DRecipeSpec {
+  const spinDeg = randRange(24, 38) * (Math.random() < 0.5 ? 1 : -1);
+  const spinRad = (spinDeg * Math.PI) / 180;
+  const cosS = Math.cos(spinRad) * 0.85;
+  const sinS = Math.sin(spinRad) * 0.85;
+  const zStep = round3(randRange(0.18, 0.28));
+  const useFlower = Math.random() < 0.5;
+
+  const accentParams = createDefaultVariationParams({
+    julian: {
+      power: pickOne([3, 4, 5, -3, -4]),
+      dist: round3(randRange(0.9, 1.2)),
+    },
+    flower: {
+      petals: randInt(4, 7),
+      holes: round3(randRange(0.08, 0.26)),
+    },
+  });
+
+  const transforms: Transform[] = [
+    {
+      id: `${prefix}-spiral`,
+      name: 'Helix Spiral',
+      a: round3(cosS),
+      b: round3(-sinS),
+      c: round3(randRange(0.1, 0.22) * (Math.random() < 0.5 ? 1 : -1)),
+      d: round3(sinS),
+      e: round3(cosS),
+      f: round3(randRange(0.08, 0.2)),
+      weight: round3(randRange(1.65, 2.05)),
+      colorIndex: round3(randRange(0.05, 0.16)),
+      variationWeights: buildVariationWeights({
+        linear: 0.85,
+        ztranslate: zStep,
+      }),
+      variationParams: accentParams,
+      postTransform: createIdentityAffine(),
+      postTransformEnabled: false,
+    },
+    {
+      id: `${prefix}-accent`,
+      name: useFlower ? 'Flower Accent' : 'Julian Accent',
+      ...createContractiveAffine(0.46, 0.64, 0.34, {
+        allowMirror: false,
+        maxShear: 0.08,
+        offsetX: randRange(0.2, 0.36),
+        offsetY: randRange(-0.22, 0.22),
+      }),
+      weight: round3(randRange(0.48, 0.72)),
+      colorIndex: round3(randRange(0.45, 0.62)),
+      variationWeights: buildVariationWeights({
+        [useFlower ? 'flower' : 'julian']: round3(randRange(0.72, 0.94)),
+        zscale: 0.14,
+      }),
+      variationParams: accentParams,
+      postTransform: createIdentityAffine(),
+      postTransformEnabled: false,
+    },
+    {
+      id: `${prefix}-spire`,
+      name: 'Ascension Counter',
+      ...createContractiveAffine(0.4, 0.58, 0.24, {
+        allowMirror: false,
+        maxShear: 0.06,
+        angle: -spinRad * 0.85,
+      }),
+      weight: round3(randRange(0.32, 0.52)),
+      colorIndex: round3(randRange(0.84, 0.95)),
+      variationWeights: buildVariationWeights({
+        linear: round3(randRange(0.58, 0.76)),
+        zcone: round3(randRange(0.14, 0.24)),
+        post_rotate_y: round3(randRange(0.06, 0.14)),
+      }),
+      variationParams: accentParams,
+      postTransform: createIdentityAffine(),
+      postTransformEnabled: false,
+    },
+  ];
+
+  return {
+    label: '3D Ascension Helix',
+    recipe: {
+      transforms,
+      finalTransforms: [],
+      cameraOverrides: {
+        camPitch: round3(randRange(60, 72)),
+        camYaw: round3(randRange(-42, 42)),
+        camPerspective: 0.38,
+        camDOF: 0.08,
+        camZFocus: 0,
+      },
+      coloringMode: 'z-depth',
+    },
+    brightnessRange: [5.2, 6.8],
+  };
+}
+
+function createVolumetricCoral3dRecipe(prefix: string): Curated3DRecipeSpec {
+  const wavesParams = {
+    freqx: round3(randRange(2.4, 3.2)),
+    freqy: round3(randRange(2.4, 3.2)),
+    freqz: round3(randRange(2.4, 3.2)),
+    scalex: round3(randRange(0.26, 0.34)),
+    scaley: round3(randRange(0.26, 0.34)),
+    scalez: round3(randRange(0.26, 0.34)),
+  };
+  const curl3dParams = {
+    c1: 0.18,
+    c2: round3(randRange(-0.14, 0.14)),
+    c3: round3(randRange(-0.12, 0.12)),
+  };
+
+  const sharedParams = createDefaultVariationParams({
+    waves2_3d: wavesParams,
+    curl3d: curl3dParams,
+  });
+
+  const transforms: Transform[] = [
+    {
+      id: `${prefix}-waves`,
+      name: 'Coral Waves3D',
+      ...createContractiveAffine(0.84, 0.94, 0.16, {
+        allowMirror: false,
+        maxShear: 0.06,
+      }),
+      weight: round3(randRange(1.45, 1.95)),
+      colorIndex: round3(randRange(0.05, 0.16)),
+      variationWeights: buildVariationWeights({
+        waves2_3d: round3(randRange(0.88, 1.02)),
+        zcone: 0.06,
+      }),
+      variationParams: sharedParams,
+      postTransform: createIdentityAffine(),
+      postTransformEnabled: false,
+    },
+    {
+      id: `${prefix}-reef`,
+      name: 'Curl3D Reef',
+      ...createContractiveAffine(0.6, 0.78, 0.36, {
+        allowMirror: true,
+        maxShear: 0.08,
+      }),
+      weight: round3(randRange(0.55, 0.85)),
+      colorIndex: round3(randRange(0.44, 0.62)),
+      variationWeights: buildVariationWeights({
+        curl3d: round3(randRange(0.68, 0.9)),
+        zcone: 0.25,
+      }),
+      variationParams: sharedParams,
+      postTransform: createIdentityAffine(),
+      postTransformEnabled: false,
+    },
+    {
+      id: `${prefix}-branch`,
+      name: 'Coral Branch',
+      ...createContractiveAffine(0.52, 0.72, 0.38, {
+        allowMirror: false,
+        maxShear: 0.08,
+      }),
+      weight: round3(randRange(0.36, 0.6)),
+      colorIndex: round3(randRange(0.84, 0.95)),
+      variationWeights: buildVariationWeights({
+        waves2_3d: round3(randRange(0.52, 0.74)),
+        curl3d: round3(randRange(0.24, 0.4)),
+        post_rotate_x: round3(randRange(0.08, 0.18)),
+      }),
+      variationParams: sharedParams,
+      postTransform: createIdentityAffine(),
+      postTransformEnabled: false,
+    },
+  ];
+
+  return {
+    label: '3D Volumetric Coral',
+    recipe: {
+      transforms,
+      finalTransforms: [],
+      cameraOverrides: {
+        camPitch: round3(randRange(45, 60)),
+        camYaw: round3(randRange(-42, 42)),
+        camPerspective: 0.3,
+        camDOF: 0.16,
+        camZFocus: 0,
+      },
+      coloringMode: 'velocity',
+    },
+    brightnessRange: [5.0, 6.6],
+  };
+}
+
+const CURATED_3D_RECIPE_BUILDERS = [
+  createLotusBowl3dRecipe,
+  createOrbitalGyroscope3dRecipe,
+  createAscensionHelix3dRecipe,
+  createVolumetricCoral3dRecipe,
+] as const;
+
+export function generate3DFlame(
+  recipeIndex?: number,
+  options?: Partial<RandomBatchOptions>
+): FlamePreset {
+  const count = CURATED_3D_RECIPE_BUILDERS.length;
+  const resolvedIndex =
+    typeof recipeIndex === 'number' && Number.isFinite(recipeIndex)
+      ? ((Math.floor(recipeIndex) % count) + count) % count
+      : randInt(0, count - 1);
+  const buildSpec = CURATED_3D_RECIPE_BUILDERS[resolvedIndex];
+  const uid = uidPrefix(`gen-3d-${resolvedIndex}`);
+  const gradientStops = generate3DGradient(options?.randomizePalette);
+  const adjective = pickOne(NAME_ADJECTIVES);
+
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const spec = buildSpec(`${uid}-${attempt}`);
+    const { recipe } = spec;
+    const camera = autoFrameTransforms(
+      recipe.transforms,
+      recipe.finalTransforms,
+      recipe.cameraOverrides
+    );
+    if (!camera) continue;
+
+    const mergedCamera: Camera = recipe.cameraOverrides
+      ? { ...camera, ...recipe.cameraOverrides }
+      : camera;
+
+    return {
+      id: uid,
+      name: `${adjective} ${spec.label}`,
+      transforms: recipe.transforms,
+      finalTransforms: recipe.finalTransforms,
+      camera: mergedCamera,
+      ...(recipe.cameraOverrides?.camPitch !== undefined
+        ? { camPitch: recipe.cameraOverrides.camPitch }
+        : {}),
+      ...(recipe.cameraOverrides?.camYaw !== undefined
+        ? { camYaw: recipe.cameraOverrides.camYaw }
+        : {}),
+      ...(recipe.cameraOverrides?.camPerspective !== undefined
+        ? { camPerspective: recipe.cameraOverrides.camPerspective }
+        : {}),
+      ...(recipe.cameraOverrides?.camDOF !== undefined
+        ? { camDOF: recipe.cameraOverrides.camDOF }
+        : {}),
+      ...(recipe.cameraOverrides?.camZFocus !== undefined
+        ? { camZFocus: recipe.cameraOverrides.camZFocus }
+        : {}),
+      ...(recipe.coloringMode ? { coloringMode: recipe.coloringMode } : {}),
+      toneMapping: {
+        gamma: round3(randRange(2.2, 2.45)),
+        brightness: round3(randRange(spec.brightnessRange[0], spec.brightnessRange[1])),
+        vibrancy: round3(randRange(0.78, 0.9)),
+      },
+      gradientStops,
+      transparentBackground: false,
+    };
+  }
+
+  const fallbackSpec = buildSpec(`${uid}-fb`);
+  const fallbackRecipe = fallbackSpec.recipe;
+  const fallbackCamera: Camera = fallbackRecipe.cameraOverrides
+    ? { x: 0, y: 0, zoom: 0.55, rotation: 0, ...fallbackRecipe.cameraOverrides }
+    : { x: 0, y: 0, zoom: 0.55, rotation: 0 };
+
+  return {
+    id: uid,
+    name: `${adjective} ${fallbackSpec.label}`,
+    transforms: fallbackRecipe.transforms,
+    finalTransforms: fallbackRecipe.finalTransforms,
+    camera: fallbackCamera,
+    ...(fallbackRecipe.cameraOverrides?.camPitch !== undefined
+      ? { camPitch: fallbackRecipe.cameraOverrides.camPitch }
+      : {}),
+    ...(fallbackRecipe.cameraOverrides?.camYaw !== undefined
+      ? { camYaw: fallbackRecipe.cameraOverrides.camYaw }
+      : {}),
+    ...(fallbackRecipe.cameraOverrides?.camPerspective !== undefined
+      ? { camPerspective: fallbackRecipe.cameraOverrides.camPerspective }
+      : {}),
+    ...(fallbackRecipe.cameraOverrides?.camDOF !== undefined
+      ? { camDOF: fallbackRecipe.cameraOverrides.camDOF }
+      : {}),
+    ...(fallbackRecipe.cameraOverrides?.camZFocus !== undefined
+      ? { camZFocus: fallbackRecipe.cameraOverrides.camZFocus }
+      : {}),
+    ...(fallbackRecipe.coloringMode ? { coloringMode: fallbackRecipe.coloringMode } : {}),
+    toneMapping: { gamma: 2.3, brightness: 5.6, vibrancy: 0.84 },
+    gradientStops,
+    transparentBackground: false,
+  };
+}
+
+function shuffleInPlace<T>(items: T[]): T[] {
+  for (let i = items.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = items[i];
+    items[i] = items[j];
+    items[j] = tmp;
+  }
+  return items;
+}
+
+export function create3DBatchSlots(
+  totalCount: number,
+  options?: Partial<RandomBatchOptions>
+): FlamePreset[] {
+  const clampedTotal = Math.max(0, Math.floor(totalCount));
+  if (clampedTotal === 0) return [];
+
+  const recipeIndices = shuffleInPlace([0, 1, 2, 3]);
+  const threeDFlames: FlamePreset[] = [];
+
+  if (clampedTotal >= 12) {
+    for (const idx of recipeIndices) {
+      threeDFlames.push(generate3DFlame(idx, options));
+    }
+    threeDFlames.push(generate3DFlame(undefined, options));
+  } else if (clampedTotal >= 4) {
+    const pickCount = Math.min(4, Math.max(2, Math.round(clampedTotal / 3)));
+    for (let i = 0; i < pickCount; i++) {
+      threeDFlames.push(generate3DFlame(recipeIndices[i], options));
+    }
+  } else if (clampedTotal >= 2) {
+    threeDFlames.push(generate3DFlame(recipeIndices[0], options));
+  }
+
+  return threeDFlames;
+}
+
 function generateGradientForType(
   type: ConcreteGeneratorType,
   randomizePalette?: boolean
@@ -1295,6 +2451,7 @@ function generateGradientForType(
     case 'heart':
       return generateHeartGradient();
     case 'mandala':
+    case 'elliptic-mandala':
       return generateMandalaGradient();
     case 'bokeh-bubbles':
       return generateBokehGradient();
@@ -1320,7 +2477,7 @@ export function generateFlame(
   for (let attempt = 0; attempt < 12; attempt++) {
     const recipe = buildRecipeForType(resolvedType, `${uid}-${attempt}`);
     const transforms = includeRandomVariation
-      ? injectRandomVariation(recipe.transforms)
+      ? injectCuratedVariation(recipe.transforms)
       : recipe.transforms;
     const finalTransforms = includeFinalTransform
       ? [
@@ -1328,15 +2485,35 @@ export function generateFlame(
           createRandomFinalTransform(`${uid}-${attempt}`, recipe.finalTransforms.length + 1),
         ]
       : recipe.finalTransforms;
-    const camera = autoFrameTransforms(transforms, finalTransforms);
+    const camera = autoFrameTransforms(transforms, finalTransforms, recipe.cameraOverrides);
     if (!camera) continue;
+
+    const mergedCamera: Camera = recipe.cameraOverrides
+      ? { ...camera, ...recipe.cameraOverrides }
+      : camera;
 
     return {
       id: uid,
       name,
       transforms,
       finalTransforms,
-      camera,
+      camera: mergedCamera,
+      ...(recipe.cameraOverrides?.camPitch !== undefined
+        ? { camPitch: recipe.cameraOverrides.camPitch }
+        : {}),
+      ...(recipe.cameraOverrides?.camYaw !== undefined
+        ? { camYaw: recipe.cameraOverrides.camYaw }
+        : {}),
+      ...(recipe.cameraOverrides?.camPerspective !== undefined
+        ? { camPerspective: recipe.cameraOverrides.camPerspective }
+        : {}),
+      ...(recipe.cameraOverrides?.camDOF !== undefined
+        ? { camDOF: recipe.cameraOverrides.camDOF }
+        : {}),
+      ...(recipe.cameraOverrides?.camZFocus !== undefined
+        ? { camZFocus: recipe.cameraOverrides.camZFocus }
+        : {}),
+      ...(recipe.coloringMode ? { coloringMode: recipe.coloringMode } : {}),
       toneMapping: {
         gamma: round3(randRange(2.15, 2.5)),
         brightness: round3(
@@ -1355,7 +2532,7 @@ export function generateFlame(
 
   const fallbackRecipe = buildRecipeForType(resolvedType, `${uid}-fb`);
   const fallbackTransforms = includeRandomVariation
-    ? injectRandomVariation(fallbackRecipe.transforms)
+    ? injectCuratedVariation(fallbackRecipe.transforms)
     : fallbackRecipe.transforms;
   const fallbackFinals = includeFinalTransform
     ? [
@@ -1363,12 +2540,32 @@ export function generateFlame(
         createRandomFinalTransform(`${uid}-fb`, fallbackRecipe.finalTransforms.length + 1),
       ]
     : fallbackRecipe.finalTransforms;
+  const fallbackCamera: Camera = fallbackRecipe.cameraOverrides
+    ? { x: 0, y: 0, zoom: 0.55, rotation: 0, ...fallbackRecipe.cameraOverrides }
+    : { x: 0, y: 0, zoom: 0.55, rotation: 0 };
+
   return {
     id: uid,
     name,
     transforms: fallbackTransforms,
     finalTransforms: fallbackFinals,
-    camera: { x: 0, y: 0, zoom: 0.55, rotation: 0 },
+    camera: fallbackCamera,
+    ...(fallbackRecipe.cameraOverrides?.camPitch !== undefined
+      ? { camPitch: fallbackRecipe.cameraOverrides.camPitch }
+      : {}),
+    ...(fallbackRecipe.cameraOverrides?.camYaw !== undefined
+      ? { camYaw: fallbackRecipe.cameraOverrides.camYaw }
+      : {}),
+    ...(fallbackRecipe.cameraOverrides?.camPerspective !== undefined
+      ? { camPerspective: fallbackRecipe.cameraOverrides.camPerspective }
+      : {}),
+    ...(fallbackRecipe.cameraOverrides?.camDOF !== undefined
+      ? { camDOF: fallbackRecipe.cameraOverrides.camDOF }
+      : {}),
+    ...(fallbackRecipe.cameraOverrides?.camZFocus !== undefined
+      ? { camZFocus: fallbackRecipe.cameraOverrides.camZFocus }
+      : {}),
+    ...(fallbackRecipe.coloringMode ? { coloringMode: fallbackRecipe.coloringMode } : {}),
     toneMapping: { gamma: 2.3, brightness: 5.5, vibrancy: 0.8 },
     gradientStops,
     transparentBackground: false,
@@ -1380,19 +2577,15 @@ export function generateBatch(
   options?: Partial<RandomBatchOptions>
 ): FlamePreset[] {
   const targetCount = Math.max(1, Math.floor(count));
-  const pool = [...BATCH_ARCHETYPES];
-  for (let i = pool.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    const tmp = pool[i];
-    pool[i] = pool[j];
-    pool[j] = tmp;
-  }
+  const threeDBatch = create3DBatchSlots(targetCount, options);
+  const twoDCount = Math.max(0, targetCount - threeDBatch.length);
+  const pool = shuffleInPlace([...BATCH_2D_ARCHETYPES]);
 
-  const batch: FlamePreset[] = [];
-  for (let i = 0; i < targetCount; i++) {
+  const batch: FlamePreset[] = [...threeDBatch];
+  for (let i = 0; i < twoDCount; i++) {
     batch.push(generateFlame(pool[i % pool.length], options));
   }
-  return batch;
+  return shuffleInPlace(batch);
 }
 
 export type MutationStrength = 'subtle' | 'medium' | 'wild';
@@ -1496,7 +2689,9 @@ function perturbVariationParamGroup<K extends ParameterizedVariationId>(
       if (Math.random() < Math.min(0.45, delta * 1.4)) {
         let candidate = Math.round(current + (Math.random() < 0.5 ? -1 : 1));
         if (
-          (variationId === 'julian' || variationId === 'juliascope') &&
+          (variationId === 'julian' ||
+            variationId === 'juliascope' ||
+            variationId === 'julian3d') &&
           spec.key === 'power' &&
           candidate === 0
         ) {
@@ -1565,6 +2760,9 @@ function perturbTransform(t: Transform, delta: number): Transform {
         case 'curl':
           nextParams.curl = perturbVariationParamGroup('curl', nextParams.curl, delta);
           break;
+        case 'curl3d':
+          nextParams.curl3d = perturbVariationParamGroup('curl3d', nextParams.curl3d, delta);
+          break;
         case 'waves2':
           nextParams.waves2 = perturbVariationParamGroup('waves2', nextParams.waves2, delta);
           break;
@@ -1603,12 +2801,116 @@ function perturbTransform(t: Transform, delta: number): Transform {
         case 'bwraps':
           nextParams.bwraps = perturbVariationParamGroup('bwraps', nextParams.bwraps, delta);
           break;
+        case 'hypertile1':
+          nextParams.hypertile1 = perturbVariationParamGroup(
+            'hypertile1',
+            nextParams.hypertile1,
+            delta
+          );
+          break;
+        case 'hypertile2':
+          nextParams.hypertile2 = perturbVariationParamGroup(
+            'hypertile2',
+            nextParams.hypertile2,
+            delta
+          );
+          break;
+        case 'crop':
+          nextParams.crop = perturbVariationParamGroup('crop', nextParams.crop, delta);
+          break;
+        case 'lazysusan':
+          nextParams.lazysusan = perturbVariationParamGroup(
+            'lazysusan',
+            nextParams.lazysusan,
+            delta
+          );
+          break;
+        case 'wedge':
+          nextParams.wedge = perturbVariationParamGroup('wedge', nextParams.wedge, delta);
+          break;
+        case 'wedge_julia':
+          nextParams.wedge_julia = perturbVariationParamGroup(
+            'wedge_julia',
+            nextParams.wedge_julia,
+            delta
+          );
+          break;
+        case 'whorl':
+          nextParams.whorl = perturbVariationParamGroup('whorl', nextParams.whorl, delta);
+          break;
+        case 'auger':
+          nextParams.auger = perturbVariationParamGroup('auger', nextParams.auger, delta);
+          break;
+        case 'flower':
+          nextParams.flower = perturbVariationParamGroup('flower', nextParams.flower, delta);
+          break;
+        case 'escher':
+          nextParams.escher = perturbVariationParamGroup('escher', nextParams.escher, delta);
+          break;
+        case 'flux':
+          nextParams.flux = perturbVariationParamGroup('flux', nextParams.flux, delta);
+          break;
+        case 'torus3d':
+          nextParams.torus3d = perturbVariationParamGroup('torus3d', nextParams.torus3d, delta);
+          break;
+        case 'julian3d':
+          nextParams.julian3d = perturbVariationParamGroup('julian3d', nextParams.julian3d, delta);
+          break;
+        case 'waves2_3d':
+          nextParams.waves2_3d = perturbVariationParamGroup(
+            'waves2_3d',
+            nextParams.waves2_3d,
+            delta
+          );
+          break;
+        case 'splits3d':
+          nextParams.splits3d = perturbVariationParamGroup('splits3d', nextParams.splits3d, delta);
+          break;
       }
     }
   }
 
   mutated.variationParams = nextParams;
   return mutated;
+}
+
+function clampRange(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function nudge3DVariationWeights(
+  transforms: Transform[],
+  nonSymmetryIndices: readonly number[],
+  effDelta: number
+): void {
+  if (nonSymmetryIndices.length === 0) return;
+
+  for (const idx of nonSymmetryIndices) {
+    const tx = transforms[idx];
+    for (const varId of MUTATABLE_3D_VARIATIONS) {
+      const current = tx.variationWeights[varId];
+      if (Math.abs(current) > 1e-6) {
+        const nudged = current + randRange(-effDelta * 0.45, effDelta * 0.45);
+        tx.variationWeights[varId] =
+          varId === 'post_rotate_x' || varId === 'post_rotate_y'
+            ? round3(clampRange(nudged, -1, 1))
+            : round3(Math.max(0.02, Math.min(2.0, nudged)));
+      }
+    }
+  }
+
+  if (Math.random() < Math.min(0.6, 0.25 + effDelta)) {
+    const target = transforms[pickOne(nonSymmetryIndices)];
+    const candidateVar = pickOne(MUTATABLE_3D_VARIATIONS);
+    const existing = target.variationWeights[candidateVar];
+    if (Math.abs(existing) < 1e-6) {
+      target.variationWeights[candidateVar] = round3(
+        candidateVar === 'post_rotate_x' || candidateVar === 'post_rotate_y'
+          ? randRange(0.05, 0.2) * (Math.random() < 0.5 ? 1 : -1)
+          : randRange(0.06, 0.22)
+      );
+    }
+  }
 }
 
 function stripMutationSuffix(name: string): string {
@@ -1624,6 +2926,13 @@ export function mutateFlame(
   const baseStrength = MUTATION_STRENGTH_MULTIPLIERS[strength];
   const uid = uidPrefix(`mut-${strength}`);
   const rootName = stripMutationSuffix(base.name);
+
+  const baseCamPitch = base.camera.camPitch ?? base.camPitch ?? 0;
+  const baseCamYaw = base.camera.camYaw ?? base.camYaw ?? 0;
+  const baseCamPerspective = base.camera.camPerspective ?? base.camPerspective ?? 0;
+  const baseCamDOF = base.camera.camDOF ?? base.camDOF ?? 0;
+  const baseCamZFocus = base.camera.camZFocus ?? base.camZFocus ?? 0;
+  const is3DFlame = baseCamPitch !== 0 || baseCamPerspective > 0;
 
   const hueShiftIndices = new Set<number>();
   if (targetCount >= 3) {
@@ -1651,6 +2960,36 @@ export function mutateFlame(
     let chosenFinals: Transform[] = base.finalTransforms.map(cloneTransform);
     let chosenCamera: Camera = { ...base.camera };
 
+    const pitchDelta = strength === 'subtle' ? 3 : strength === 'medium' ? 7 : 14;
+    const yawDelta = strength === 'subtle' ? 4 : strength === 'medium' ? 10 : 18;
+    const perspDelta = strength === 'subtle' ? 0.02 : strength === 'medium' ? 0.05 : 0.09;
+    const dofDelta = strength === 'subtle' ? 0.015 : strength === 'medium' ? 0.03 : 0.05;
+
+    const mutated3DCamera = is3DFlame
+      ? {
+          camPitch: round3(
+            clampRange(baseCamPitch + randRange(-pitchDelta, pitchDelta), -85, 85)
+          ),
+          camYaw: round3(
+            clampRange(baseCamYaw + randRange(-yawDelta, yawDelta), -180, 180)
+          ),
+          camPerspective: round3(
+            clampRange(baseCamPerspective + randRange(-perspDelta, perspDelta), 0, 0.85)
+          ),
+          camDOF: round3(
+            clampRange(baseCamDOF + randRange(-dofDelta, dofDelta), 0, 0.5)
+          ),
+          camZFocus: baseCamZFocus,
+        }
+      : undefined;
+
+    if (mutated3DCamera) {
+      chosenCamera = {
+        ...chosenCamera,
+        ...mutated3DCamera,
+      };
+    }
+
     for (let attempt = 0; attempt < 5; attempt++) {
       const attemptScale = attempt >= 3 ? 0.5 : 1.0;
       const effDelta = candidateDelta * attemptScale;
@@ -1666,6 +3005,10 @@ export function mutateFlame(
         }
       }
 
+      if (is3DFlame) {
+        nudge3DVariationWeights(mutatedTransforms, nonSymmetryIndices, effDelta);
+      }
+
       if (nonSymmetryIndices.length > 0 && !hueShiftIndices.has(i)) {
         const shiftCount = Math.min(nonSymmetryIndices.length, randInt(1, 2));
         for (let s = 0; s < shiftCount; s++) {
@@ -1679,7 +3022,11 @@ export function mutateFlame(
         fx.enabled !== false ? perturbTransform(fx, effDelta * 0.5) : cloneTransform(fx)
       );
 
-      const probedCamera = autoFrameTransforms(mutatedTransforms, mutatedFinals);
+      const probedCamera = autoFrameTransforms(
+        mutatedTransforms,
+        mutatedFinals,
+        mutated3DCamera
+      );
 
       if (probedCamera !== null || attempt === 4) {
         chosenTransforms = mutatedTransforms;
@@ -1696,6 +3043,7 @@ export function mutateFlame(
               y: probedCamera.y,
               zoom: probedCamera.zoom,
               rotation: base.camera.rotation,
+              ...(mutated3DCamera ?? {}),
             };
           }
         }
@@ -1720,6 +3068,18 @@ export function mutateFlame(
       transforms: chosenTransforms ?? base.transforms.map(cloneTransform),
       finalTransforms: chosenFinals,
       camera: chosenCamera,
+      ...(mutated3DCamera
+        ? {
+            camPitch: mutated3DCamera.camPitch,
+            camYaw: mutated3DCamera.camYaw,
+            camPerspective: mutated3DCamera.camPerspective,
+            camDOF: mutated3DCamera.camDOF,
+            camZFocus: mutated3DCamera.camZFocus,
+          }
+        : {}),
+      ...(base.coloringMode ? { coloringMode: base.coloringMode } : {}),
+      ...(base.colorScale !== undefined ? { colorScale: base.colorScale } : {}),
+      ...(base.postProcess ? { postProcess: { ...base.postProcess } } : {}),
       toneMapping: { ...base.toneMapping },
       gradientStops,
       transparentBackground: base.transparentBackground,

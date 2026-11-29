@@ -73,6 +73,8 @@ interface CompiledTransform {
   variations: CompiledVariation[];
   variationParams: VariationParams;
   hasFlatten: boolean;
+  postRotateXWeight: number;
+  postRotateYWeight: number;
   subflameWeight: number;
   subflame: CompiledSubFlame | null;
 }
@@ -338,6 +340,8 @@ export class FlameRenderer {
     let subflameWeight = 0;
     let subflame: CompiledSubFlame | null = null;
     let hasFlatten = false;
+    let postRotateXWeight = 0;
+    let postRotateYWeight = 0;
 
     for (let v = 0; v < VARIATION_DEFINITIONS.length; v++) {
       const def = VARIATION_DEFINITIONS[v];
@@ -351,6 +355,14 @@ export class FlameRenderer {
               subflame = compiledSub;
             }
           }
+          continue;
+        }
+        if (def.id === 'post_rotate_x') {
+          postRotateXWeight = w;
+          continue;
+        }
+        if (def.id === 'post_rotate_y') {
+          postRotateYWeight = w;
           continue;
         }
         if (def.id === 'flatten') {
@@ -388,6 +400,8 @@ export class FlameRenderer {
       variations: activeVariations,
       variationParams,
       hasFlatten,
+      postRotateXWeight,
+      postRotateYWeight,
       subflameWeight,
       subflame,
     };
@@ -766,6 +780,25 @@ export class FlameRenderer {
       nz += entry.weight * tmp.z;
     }
 
+    if (st.postRotateXWeight !== 0) {
+      const angle = st.postRotateXWeight * Math.PI;
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+      const ry = ny * cosA - nz * sinA;
+      const rz = ny * sinA + nz * cosA;
+      ny = ry;
+      nz = rz;
+    }
+    if (st.postRotateYWeight !== 0) {
+      const angle = st.postRotateYWeight * Math.PI;
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+      const rx = nx * cosA + nz * sinA;
+      const rz = -nx * sinA + nz * cosA;
+      nx = rx;
+      nz = rz;
+    }
+
     if (st.hasFlatten) {
       nz = 0;
     }
@@ -866,6 +899,25 @@ export class FlameRenderer {
           outX += entry.weight * tmp.x;
           outY += entry.weight * tmp.y;
           outZ += entry.weight * tmp.z;
+        }
+
+        if (finalTx.postRotateXWeight !== 0) {
+          const angle = finalTx.postRotateXWeight * Math.PI;
+          const cosA = Math.cos(angle);
+          const sinA = Math.sin(angle);
+          const ry = outY * cosA - outZ * sinA;
+          const rz = outY * sinA + outZ * cosA;
+          outY = ry;
+          outZ = rz;
+        }
+        if (finalTx.postRotateYWeight !== 0) {
+          const angle = finalTx.postRotateYWeight * Math.PI;
+          const cosA = Math.cos(angle);
+          const sinA = Math.sin(angle);
+          const rx = outX * cosA + outZ * sinA;
+          const rz = -outX * sinA + outZ * cosA;
+          outX = rx;
+          outZ = rz;
         }
 
         if (finalTx.hasFlatten) {
@@ -1036,6 +1088,25 @@ export class FlameRenderer {
         nz += t.subflameWeight * subOut.z;
       }
 
+      if (t.postRotateXWeight !== 0) {
+        const angle = t.postRotateXWeight * Math.PI;
+        const cosA = Math.cos(angle);
+        const sinA = Math.sin(angle);
+        const ry = ny * cosA - nz * sinA;
+        const rz = ny * sinA + nz * cosA;
+        ny = ry;
+        nz = rz;
+      }
+      if (t.postRotateYWeight !== 0) {
+        const angle = t.postRotateYWeight * Math.PI;
+        const cosA = Math.cos(angle);
+        const sinA = Math.sin(angle);
+        const rx = nx * cosA + nz * sinA;
+        const rz = -nx * sinA + nz * cosA;
+        nx = rx;
+        nz = rz;
+      }
+
       if (t.hasFlatten) {
         nz = 0;
       }
@@ -1114,6 +1185,25 @@ export class FlameRenderer {
             outX += finalTx.subflameWeight * subOut.x;
             outY += finalTx.subflameWeight * subOut.y;
             outZ += finalTx.subflameWeight * subOut.z;
+          }
+
+          if (finalTx.postRotateXWeight !== 0) {
+            const angle = finalTx.postRotateXWeight * Math.PI;
+            const cosA = Math.cos(angle);
+            const sinA = Math.sin(angle);
+            const ry = outY * cosA - outZ * sinA;
+            const rz = outY * sinA + outZ * cosA;
+            outY = ry;
+            outZ = rz;
+          }
+          if (finalTx.postRotateYWeight !== 0) {
+            const angle = finalTx.postRotateYWeight * Math.PI;
+            const cosA = Math.cos(angle);
+            const sinA = Math.sin(angle);
+            const rx = outX * cosA + outZ * sinA;
+            const rz = -outX * sinA + outZ * cosA;
+            outX = rx;
+            outZ = rz;
           }
 
           if (finalTx.hasFlatten) {

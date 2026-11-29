@@ -6,6 +6,7 @@ import {
   type FlameScript,
 } from '../engine/flameScripts';
 import {
+  create3DBatchSlots,
   generateBatch,
   mutateFlame,
   type MutationStrength,
@@ -15,7 +16,7 @@ import {
   generateRandomFlame,
   type RandomBatchOptions,
 } from '../engine/randomizer';
-import type { FlamePreset } from '../types/flame';
+import type { Camera, FlamePreset } from '../types/flame';
 
 type RandomBatchSource = 'curated' | 'wild';
 type BatchOptionKey = keyof RandomBatchOptions;
@@ -86,9 +87,21 @@ function createRandomBatchPresets(
   options: RandomBatchOptions
 ): FlamePreset[] {
   if (source === 'wild') {
-    return Array.from({ length: BATCH_COUNT }, (_, i) =>
-      generateRandomFlame(i, options)
-    );
+    const threeDSlots = create3DBatchSlots(BATCH_COUNT, options);
+    const twoDCount = Math.max(0, BATCH_COUNT - threeDSlots.length);
+    const combined: FlamePreset[] = [
+      ...threeDSlots,
+      ...Array.from({ length: twoDCount }, (_, i) =>
+        generateRandomFlame(i, options)
+      ),
+    ];
+    for (let i = combined.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = combined[i];
+      combined[i] = combined[j];
+      combined[j] = tmp;
+    }
+    return combined;
   }
   return generateBatch(BATCH_COUNT, options);
 }
@@ -160,9 +173,19 @@ export const BatchModal: React.FC<BatchModalProps> = ({
         const preset = nextPresets[currentIndex];
         const targetCanvas = cardCanvasRefs.current[currentIndex];
 
+        const effectiveCamera: Camera = {
+          ...preset.camera,
+          camPitch: preset.camera.camPitch ?? preset.camPitch ?? 0,
+          camYaw: preset.camera.camYaw ?? preset.camYaw ?? 0,
+          camPerspective: preset.camera.camPerspective ?? preset.camPerspective ?? 0,
+          camDOF: preset.camera.camDOF ?? preset.camDOF ?? 0,
+          camZFocus: preset.camera.camZFocus ?? preset.camZFocus ?? 0,
+        };
         renderer.setTransforms(preset.transforms);
         renderer.setFinalTransforms(preset.finalTransforms);
-        renderer.setCamera(preset.camera);
+        renderer.setCamera(effectiveCamera);
+        renderer.setColoringMode(preset.coloringMode ?? 'ifs');
+        renderer.setColorScale(preset.colorScale ?? 1);
         renderer.setGradientLUT(buildGradientLUT(preset.gradientStops));
         renderer.setToneMapping(preset.toneMapping);
         renderer.setTransparentBackground(false);

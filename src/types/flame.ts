@@ -65,6 +65,13 @@ export type VariationId =
   | 'flatten'
   | 'hemisphere'
   | 'curl3d'
+  | 'bubble3d'
+  | 'torus3d'
+  | 'julian3d'
+  | 'waves2_3d'
+  | 'splits3d'
+  | 'post_rotate_x'
+  | 'post_rotate_y'
   | 'subflame';
 
 export type ParameterizedVariationId =
@@ -92,7 +99,11 @@ export type ParameterizedVariationId =
   | 'auger'
   | 'flower'
   | 'escher'
-  | 'flux';
+  | 'flux'
+  | 'torus3d'
+  | 'julian3d'
+  | 'waves2_3d'
+  | 'splits3d';
 
 export interface JulianParams {
   power: number;
@@ -244,6 +255,32 @@ export interface FluxParams {
   spread: number;
 }
 
+export interface Torus3dParams {
+  majorRadius: number;
+  minorRadius: number;
+}
+
+export interface Julian3dParams {
+  power: number;
+  dist: number;
+  zpower: number;
+}
+
+export interface Waves2_3dParams {
+  freqx: number;
+  freqy: number;
+  freqz: number;
+  scalex: number;
+  scaley: number;
+  scalez: number;
+}
+
+export interface Splits3dParams {
+  x: number;
+  y: number;
+  z: number;
+}
+
 export interface VariationParams {
   julian: JulianParams;
   juliascope: JuliascopeParams;
@@ -270,6 +307,10 @@ export interface VariationParams {
   flower: FlowerParams;
   escher: EscherParams;
   flux: FluxParams;
+  torus3d: Torus3dParams;
+  julian3d: Julian3dParams;
+  waves2_3d: Waves2_3dParams;
+  splits3d: Splits3dParams;
 }
 
 export type VariationWeights = Record<VariationId, number>;
@@ -284,6 +325,8 @@ export interface AffineMatrix {
 }
 
 export type TriangleEditMode = 'pre' | 'post';
+
+export type TriangleViewMode = 'fit' | 'camera';
 
 export type SubFlameColorMode = 'parent' | 'subflame' | 'blend';
 

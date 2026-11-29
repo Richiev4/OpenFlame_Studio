@@ -11,6 +11,7 @@ import type {
   FluxParams,
   Hypertile1Params,
   Hypertile2Params,
+  Julian3dParams,
   JulianParams,
   JuliascopeParams,
   LazysusanParams,
@@ -22,10 +23,13 @@ import type {
   Point3D,
   RectanglesParams,
   Rings2Params,
+  Splits3dParams,
   SplitsParams,
+  Torus3dParams,
   VariationId,
   VariationParams,
   VariationWeights,
+  Waves2_3dParams,
   Waves2Params,
   WedgeJuliaParams,
   WedgeParams,
@@ -117,6 +121,10 @@ export const DEFAULT_VARIATION_PARAMS: VariationParams = {
   flower: { petals: 5.0, holes: 0.2 },
   escher: { beta: 0.3 },
   flux: { spread: 0.5 },
+  torus3d: { majorRadius: 1.2, minorRadius: 0.45 },
+  julian3d: { power: 4, dist: 1.0, zpower: 1.0 },
+  waves2_3d: { freqx: 2.5, freqy: 2.5, freqz: 2.5, scalex: 0.3, scaley: 0.3, scalez: 0.3 },
+  splits3d: { x: 0.25, y: 0.25, z: 0.25 },
 };
 
 export const VARIATION_PARAM_SPECS: {
@@ -247,6 +255,28 @@ export const VARIATION_PARAM_SPECS: {
   flux: [
     { key: 'spread', label: 'Spread', min: -2, max: 4, step: 0.05, decimals: 2 },
   ],
+  torus3d: [
+    { key: 'majorRadius', label: 'Major Radius', min: 0.1, max: 4.0, step: 0.05, decimals: 2 },
+    { key: 'minorRadius', label: 'Minor Radius', min: 0.05, max: 2.0, step: 0.05, decimals: 2 },
+  ],
+  julian3d: [
+    { key: 'power', label: 'Power', min: -10, max: 10, step: 1, decimals: 0 },
+    { key: 'dist', label: 'Dist', min: -3, max: 3, step: 0.05, decimals: 2 },
+    { key: 'zpower', label: 'Z Power', min: -3, max: 3, step: 0.05, decimals: 2 },
+  ],
+  waves2_3d: [
+    { key: 'freqx', label: 'Freq X', min: -10, max: 10, step: 0.1, decimals: 1 },
+    { key: 'freqy', label: 'Freq Y', min: -10, max: 10, step: 0.1, decimals: 1 },
+    { key: 'freqz', label: 'Freq Z', min: -10, max: 10, step: 0.1, decimals: 1 },
+    { key: 'scalex', label: 'Scale X', min: -2, max: 2, step: 0.01, decimals: 2 },
+    { key: 'scaley', label: 'Scale Y', min: -2, max: 2, step: 0.01, decimals: 2 },
+    { key: 'scalez', label: 'Scale Z', min: -2, max: 2, step: 0.01, decimals: 2 },
+  ],
+  splits3d: [
+    { key: 'x', label: 'X', min: -2, max: 2, step: 0.01, decimals: 2 },
+    { key: 'y', label: 'Y', min: -2, max: 2, step: 0.01, decimals: 2 },
+    { key: 'z', label: 'Z', min: -2, max: 2, step: 0.01, decimals: 2 },
+  ],
 };
 
 export function isParameterizedVariation(
@@ -277,7 +307,11 @@ export function isParameterizedVariation(
     id === 'auger' ||
     id === 'flower' ||
     id === 'escher' ||
-    id === 'flux'
+    id === 'flux' ||
+    id === 'torus3d' ||
+    id === 'julian3d' ||
+    id === 'waves2_3d' ||
+    id === 'splits3d'
   );
 }
 
@@ -308,6 +342,10 @@ export function createDefaultVariationParams(
     flower?: Partial<FlowerParams>;
     escher?: Partial<EscherParams>;
     flux?: Partial<FluxParams>;
+    torus3d?: Partial<Torus3dParams>;
+    julian3d?: Partial<Julian3dParams>;
+    waves2_3d?: Partial<Waves2_3dParams>;
+    splits3d?: Partial<Splits3dParams>;
   }
 ): VariationParams {
   return {
@@ -336,6 +374,10 @@ export function createDefaultVariationParams(
     flower: { ...DEFAULT_VARIATION_PARAMS.flower, ...overrides?.flower },
     escher: { ...DEFAULT_VARIATION_PARAMS.escher, ...overrides?.escher },
     flux: { ...DEFAULT_VARIATION_PARAMS.flux, ...overrides?.flux },
+    torus3d: { ...DEFAULT_VARIATION_PARAMS.torus3d, ...overrides?.torus3d },
+    julian3d: { ...DEFAULT_VARIATION_PARAMS.julian3d, ...overrides?.julian3d },
+    waves2_3d: { ...DEFAULT_VARIATION_PARAMS.waves2_3d, ...overrides?.waves2_3d },
+    splits3d: { ...DEFAULT_VARIATION_PARAMS.splits3d, ...overrides?.splits3d },
   };
 }
 
@@ -1375,6 +1417,119 @@ export const variationCurl3d: VariationFn = (ctx, out, params) => {
   curl3d(ctx, params.curl3d, out);
 };
 
+export function bubble3d(ctx: VariationContext, out: Point3D): void {
+  const r2 = ctx.r2 + ctx.z * ctx.z;
+  const t = 1.0 / (r2 * 0.25 + 1.0);
+  out.x = t * ctx.x;
+  out.y = t * ctx.y;
+  out.z = t * ctx.z - 0.5;
+}
+
+export function torus3d(ctx: VariationContext, params: Torus3dParams, out: Point3D): void {
+  const phi = ctx.theta;
+  const theta = ctx.r * Math.PI;
+  const ring = params.majorRadius + params.minorRadius * Math.cos(theta);
+  out.x = ring * Math.cos(phi);
+  out.y = ring * Math.sin(phi);
+  out.z = params.minorRadius * Math.sin(theta);
+}
+
+export function julian3d(
+  ctx: VariationContext,
+  params: Julian3dParams,
+  out: Point3D,
+  rand: () => number
+): void {
+  const absPower = Math.abs(params.power);
+  const r3d2 = ctx.r2 + ctx.z * ctx.z;
+  if (absPower < EPSILON || r3d2 < EPSILON) {
+    out.x = 0;
+    out.y = 0;
+    out.z = 0;
+    return;
+  }
+  const cPower = (params.dist / params.power) * 0.5;
+  const k = Math.floor(rand() * absPower);
+  const t = (ctx.theta + TWO_PI * k) / params.power;
+  const rScaled = Math.pow(r3d2, cPower);
+  const r3d = Math.sqrt(r3d2);
+  out.x = rScaled * Math.cos(t);
+  out.y = rScaled * Math.sin(t);
+  out.z = params.zpower * (ctx.z / r3d) * rScaled;
+}
+
+export function waves2_3d(
+  ctx: VariationContext,
+  params: Waves2_3dParams,
+  out: Point3D
+): void {
+  out.x = ctx.x + params.scalex * Math.sin(ctx.y * params.freqx);
+  out.y = ctx.y + params.scaley * Math.sin(ctx.z * params.freqy);
+  out.z = ctx.z + params.scalez * Math.sin(ctx.x * params.freqz);
+}
+
+export function splits3d(
+  ctx: VariationContext,
+  params: Splits3dParams,
+  out: Point3D
+): void {
+  out.x = ctx.x >= 0 ? ctx.x + params.x : ctx.x - params.x;
+  out.y = ctx.y >= 0 ? ctx.y + params.y : ctx.y - params.y;
+  out.z = ctx.z >= 0 ? ctx.z + params.z : ctx.z - params.z;
+}
+
+export function rotateX3d(point: Point3D, weight: number): void {
+  const angle = weight * Math.PI;
+  const cosA = Math.cos(angle);
+  const sinA = Math.sin(angle);
+  const ry = point.y * cosA - point.z * sinA;
+  const rz = point.y * sinA + point.z * cosA;
+  point.y = ry;
+  point.z = rz;
+}
+
+export function rotateY3d(point: Point3D, weight: number): void {
+  const angle = weight * Math.PI;
+  const cosA = Math.cos(angle);
+  const sinA = Math.sin(angle);
+  const rx = point.x * cosA + point.z * sinA;
+  const rz = -point.x * sinA + point.z * cosA;
+  point.x = rx;
+  point.z = rz;
+}
+
+export const variationBubble3d: VariationFn = (ctx, out) => {
+  bubble3d(ctx, out);
+};
+
+export const variationTorus3d: VariationFn = (ctx, out, params) => {
+  torus3d(ctx, params.torus3d, out);
+};
+
+export const variationJulian3d: VariationFn = (ctx, out, params, rand) => {
+  julian3d(ctx, params.julian3d, out, rand);
+};
+
+export const variationWaves2_3d: VariationFn = (ctx, out, params) => {
+  waves2_3d(ctx, params.waves2_3d, out);
+};
+
+export const variationSplits3d: VariationFn = (ctx, out, params) => {
+  splits3d(ctx, params.splits3d, out);
+};
+
+export const variationPostRotateX: VariationFn = (ctx, out) => {
+  out.x = ctx.x;
+  out.y = ctx.y;
+  out.z = ctx.z;
+};
+
+export const variationPostRotateY: VariationFn = (ctx, out) => {
+  out.x = ctx.x;
+  out.y = ctx.y;
+  out.z = ctx.z;
+};
+
 export const variationSubflame: VariationFn = (ctx, out) => {
   out.x = ctx.x;
   out.y = ctx.y;
@@ -1457,6 +1612,13 @@ export const VARIATION_DEFINITIONS: readonly VariationDefinition[] = [
   { id: 'flatten', label: 'Flatten', category: '3D', parameterized: false, fn: variationFlatten },
   { id: 'hemisphere', label: 'Hemisphere', category: '3D', parameterized: false, fn: variationHemisphere },
   { id: 'curl3d', label: 'Curl3D', category: '3D', parameterized: true, fn: variationCurl3d },
+  { id: 'bubble3d', label: 'Bubble3D', category: '3D', parameterized: false, fn: variationBubble3d },
+  { id: 'torus3d', label: 'Torus3D', category: '3D', parameterized: true, fn: variationTorus3d },
+  { id: 'julian3d', label: 'Julian3D', category: '3D', parameterized: true, fn: variationJulian3d },
+  { id: 'waves2_3d', label: 'Waves2 3D', category: '3D', parameterized: true, fn: variationWaves2_3d },
+  { id: 'splits3d', label: 'Splits3D', category: '3D', parameterized: true, fn: variationSplits3d },
+  { id: 'post_rotate_x', label: 'Post Rotate X', category: '3D', parameterized: false, fn: variationPostRotateX },
+  { id: 'post_rotate_y', label: 'Post Rotate Y', category: '3D', parameterized: false, fn: variationPostRotateY },
   { id: 'subflame', label: 'SubFlame', category: 'Blur & Fractal', parameterized: false, fn: variationSubflame },
 ] as const;
 
@@ -1527,6 +1689,13 @@ export const VARIATION_MAP: Record<VariationId, VariationFn> = {
   flatten: variationFlatten,
   hemisphere: variationHemisphere,
   curl3d: variationCurl3d,
+  bubble3d: variationBubble3d,
+  torus3d: variationTorus3d,
+  julian3d: variationJulian3d,
+  waves2_3d: variationWaves2_3d,
+  splits3d: variationSplits3d,
+  post_rotate_x: variationPostRotateX,
+  post_rotate_y: variationPostRotateY,
   subflame: variationSubflame,
 };
 
@@ -1598,6 +1767,13 @@ export function createZeroVariationWeights(): VariationWeights {
     flatten: 0,
     hemisphere: 0,
     curl3d: 0,
+    bubble3d: 0,
+    torus3d: 0,
+    julian3d: 0,
+    waves2_3d: 0,
+    splits3d: 0,
+    post_rotate_x: 0,
+    post_rotate_y: 0,
     subflame: 0,
   };
 }

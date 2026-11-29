@@ -927,9 +927,19 @@ export function renderFlamePreview(
   canvas: HTMLCanvasElement,
   samples = 115_000
 ): string {
+  const effectiveCamera: Camera = {
+    ...preset.camera,
+    camPitch: preset.camera.camPitch ?? preset.camPitch ?? 0,
+    camYaw: preset.camera.camYaw ?? preset.camYaw ?? 0,
+    camPerspective: preset.camera.camPerspective ?? preset.camPerspective ?? 0,
+    camDOF: preset.camera.camDOF ?? preset.camDOF ?? 0,
+    camZFocus: preset.camera.camZFocus ?? preset.camZFocus ?? 0,
+  };
   renderer.setTransforms(preset.transforms);
   renderer.setFinalTransforms(preset.finalTransforms);
-  renderer.setCamera(preset.camera);
+  renderer.setCamera(effectiveCamera);
+  renderer.setColoringMode(preset.coloringMode ?? 'ifs');
+  renderer.setColorScale(preset.colorScale ?? 1);
   renderer.setGradientLUT(buildGradientLUT(preset.gradientStops));
   renderer.setToneMapping(preset.toneMapping);
   renderer.setTransparentBackground(false);

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Dices, Lock, RefreshCw, Sparkles, Unlock } from 'lucide-react';
 import { FlameRenderer } from '../engine/FlameRenderer';
 import {
+  create3DBatchSlots,
   generateBatch as generateCuratedBatch,
   mutateFlame,
 } from '../engine/generators';
@@ -167,12 +168,25 @@ export const RandomFlameStrip: React.FC<RandomFlameStripProps> = ({
         return;
       }
 
-      const freshPresets: FlamePreset[] =
-        mode === 'curated'
-          ? generateCuratedBatch(neededCount, options)
-          : Array.from({ length: neededCount }, (_, i) =>
-              generateRandomFlame(i, options)
-            );
+      let freshPresets: FlamePreset[];
+      if (mode === 'curated') {
+        freshPresets = generateCuratedBatch(neededCount, options);
+      } else {
+        const threeDSlots = create3DBatchSlots(neededCount, options);
+        const twoDCount = Math.max(0, neededCount - threeDSlots.length);
+        freshPresets = [
+          ...threeDSlots,
+          ...Array.from({ length: twoDCount }, (_, i) =>
+            generateRandomFlame(i, options)
+          ),
+        ];
+        for (let i = freshPresets.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          const tmp = freshPresets[i];
+          freshPresets[i] = freshPresets[j];
+          freshPresets[j] = tmp;
+        }
+      }
 
       let freshCursor = 0;
       const nextEntries: PreviewEntry[] = Array.from({ length: PREVIEW_COUNT }, (_, i) => {

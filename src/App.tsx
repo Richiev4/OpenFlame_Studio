@@ -1,7 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Download, Pause, Play, RefreshCw, RotateCw, X } from 'lucide-react';
+import {
+  Check,
+  Crosshair,
+  Download,
+  Eye,
+  EyeOff,
+  Maximize2,
+  Pause,
+  Play,
+  RefreshCw,
+  RotateCw,
+  X,
+} from 'lucide-react';
 import { AboutModal } from './components/AboutModal';
 import { BatchModal, type BatchModalMode } from './components/BatchModal';
+import { BottomCameraBar } from './components/BottomCameraBar';
 import {
   CompositionGuideControl,
   CompositionOverlay,
@@ -83,6 +96,7 @@ import type {
   ToneMapping,
   Transform,
   TriangleEditMode,
+  TriangleViewMode,
   VariationId,
   VariationParams,
 } from './types/flame';
@@ -192,6 +206,7 @@ export default function App() {
   const [customFlameName, setCustomFlameName] = useState<string | null>(null);
   const [loadedBaseCamera, setLoadedBaseCamera] = useState<Camera>(initialPreset.camera);
   const [triangleEditMode, setTriangleEditMode] = useState<TriangleEditMode>('pre');
+  const [triangleViewMode, setTriangleViewMode] = useState<TriangleViewMode>('fit');
   const [viewportSizer, setViewportSizer] = useState<ViewportSizerValue>({
     presetId: 'fit',
     customWidth: 16,
@@ -1661,8 +1676,9 @@ export default function App() {
           />
         )}
 
-        <div
-          ref={stageRef}
+        <div className="flex-1 flex flex-col min-w-0 min-h-0">
+          <div
+            ref={stageRef}
           onPointerDown={handleViewportPointerDown}
           onPointerMove={handleViewportPointerMove}
           onPointerUp={handleViewportPointerUp}
@@ -1734,11 +1750,106 @@ export default function App() {
               visible={showTriangles}
               disabled={spacePressed || isPanning || ctrlPressed || isRotating}
               editMode={triangleEditMode}
-              onChangeEditMode={setTriangleEditMode}
+              viewMode={triangleViewMode}
               onSelectTransform={setSelectedTransformId}
               onUpdateTransform={handleUpdateTransform}
               onUpdatePostTransform={handleUpdatePostTransform}
             />
+
+            <div
+              className="absolute top-3.5 left-4 z-10 pointer-events-auto flex flex-wrap items-center gap-2 max-w-[calc(100%-14rem)]"
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                aria-pressed={showTriangles}
+                onClick={() => setShowTriangles((v) => !v)}
+                title={showTriangles ? 'Hide affine triangle overlay' : 'Show affine triangle overlay'}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md backdrop-blur-sm border shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
+                  showTriangles
+                    ? 'bg-[#171d29]/95 border-amber-500/60 text-amber-300'
+                    : 'bg-[#0e1117]/90 hover:bg-[#1a202d] border-[#252c3b] text-slate-300 hover:text-slate-100'
+                }`}
+              >
+                {showTriangles ? (
+                  <Eye className="w-3 h-3 text-amber-400 shrink-0" />
+                ) : (
+                  <EyeOff className="w-3 h-3 text-slate-500 shrink-0" />
+                )}
+                Show Triangles
+              </button>
+
+              <button
+                type="button"
+                disabled={!showTriangles}
+                aria-pressed={showTriangles && triangleViewMode === 'fit'}
+                onClick={() =>
+                  setTriangleViewMode((mode) => (mode === 'fit' ? 'camera' : 'fit'))
+                }
+                title={
+                  !showTriangles
+                    ? 'Show triangles to switch framing mode'
+                    : triangleViewMode === 'fit'
+                      ? 'Auto-fitted to ~65% of viewport; click to match fractal camera 1:1'
+                      : 'Locked 1:1 to fractal camera; click to auto-fit all triangles'
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md backdrop-blur-sm border shadow-sm transition-colors whitespace-nowrap ${
+                  !showTriangles
+                    ? 'bg-[#0e1117]/60 border-[#252c3b]/70 text-slate-500 opacity-50 cursor-not-allowed'
+                    : triangleViewMode === 'fit'
+                      ? 'bg-[#171d29]/95 hover:bg-[#1f2737] border-amber-500/60 text-amber-300 cursor-pointer'
+                      : 'bg-[#0e1117]/90 hover:bg-[#1a202d] border-[#252c3b] hover:border-amber-500/50 text-sky-300 cursor-pointer'
+                }`}
+              >
+                {triangleViewMode === 'fit' ? (
+                  <Maximize2 className="w-3 h-3 shrink-0" />
+                ) : (
+                  <Crosshair className="w-3 h-3 shrink-0" />
+                )}
+                {triangleViewMode === 'fit' ? 'Fit Triangles' : 'Match Camera'}
+              </button>
+
+              {showTriangles && (
+                <>
+                  <div className="inline-flex items-center p-0.5 bg-[#0e1117]/90 backdrop-blur-sm border border-[#252c3b] rounded-md shadow-sm">
+                    <button
+                      type="button"
+                      onClick={() => setTriangleEditMode('pre')}
+                      className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                        triangleEditMode === 'pre'
+                          ? 'bg-[#232a3a] text-amber-300'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Edit Pre-Transform
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTriangleEditMode('post')}
+                      className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                        triangleEditMode === 'post'
+                          ? 'bg-[#232a3a] text-amber-300'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Edit Post-Transform
+                    </button>
+                  </div>
+
+                  {triangleEditMode === 'post' &&
+                    !transforms.some((t) => t.postTransformEnabled) &&
+                    !finalTransforms.some(
+                      (t) =>
+                        (t.enabled !== false || t.id === selectedTransformId) &&
+                        t.postTransformEnabled
+                    ) && (
+                      <span className="px-2 py-1 text-[11px] text-slate-400 bg-[#0e1117]/85 border border-[#252c3b] rounded-md">
+                        Enable Post-Transform on a transform to edit
+                      </span>
+                    )}
+                </>
+              )}
+            </div>
           </div>
 
           {(activeSavedFlame || lastExecutedScript) && (
@@ -1942,6 +2053,15 @@ export default function App() {
               />
             </div>
           </div>
+          </div>
+
+          <BottomCameraBar
+            camera={camera}
+            baseCamera={loadedBaseCamera}
+            onUpdateCamera={handleUpdateCamera}
+            onResetCamera={handleResetCamera}
+            onResetCamera3D={handleResetCamera3D}
+          />
         </div>
 
         <ControlPanel

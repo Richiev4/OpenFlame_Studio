@@ -112,6 +112,10 @@ function sanitizeVariationParams(raw: unknown): VariationParams {
     flower: pickGroup('flower'),
     escher: pickGroup('escher'),
     flux: pickGroup('flux'),
+    torus3d: pickGroup('torus3d'),
+    julian3d: pickGroup('julian3d'),
+    waves2_3d: pickGroup('waves2_3d'),
+    splits3d: pickGroup('splits3d'),
   };
 }
 

@@ -101,10 +101,22 @@ const VARIATION_ATTR_ALIASES: Readonly<Record<string, VariationId>> = {
   flatten: 'flatten',
   hemisphere: 'hemisphere',
   curl3d: 'curl3d',
+  bubble3d: 'bubble3d',
+  torus3d: 'torus3d',
+  julian3d: 'julian3d',
+  waves2_3d: 'waves2_3d',
+  splits3d: 'splits3d',
+  post_rotate_x: 'post_rotate_x',
+  post_rotate_y: 'post_rotate_y',
 };
 
 const SERIALIZE_VARIATION_ATTR_NAMES: Partial<Record<VariationId, string>> = {
   gaussian: 'gaussian_blur',
+};
+
+const SERIALIZE_PARAM_ATTR_NAMES: Partial<Record<string, string>> = {
+  torus3d_majorRadius: 'torus3d_major_radius',
+  torus3d_minorRadius: 'torus3d_minor_radius',
 };
 
 interface ParamAttrBinding {
@@ -194,6 +206,22 @@ const PARAM_ATTR_BINDINGS: Readonly<Record<string, ParamAttrBinding>> = {
   flower_holes: { variationId: 'flower', paramKey: 'holes' },
   escher_beta: { variationId: 'escher', paramKey: 'beta' },
   flux_spread: { variationId: 'flux', paramKey: 'spread' },
+  torus3d_major_radius: { variationId: 'torus3d', paramKey: 'majorRadius' },
+  torus3d_minor_radius: { variationId: 'torus3d', paramKey: 'minorRadius' },
+  torus3d_majorradius: { variationId: 'torus3d', paramKey: 'majorRadius' },
+  torus3d_minorradius: { variationId: 'torus3d', paramKey: 'minorRadius' },
+  julian3d_power: { variationId: 'julian3d', paramKey: 'power' },
+  julian3d_dist: { variationId: 'julian3d', paramKey: 'dist' },
+  julian3d_zpower: { variationId: 'julian3d', paramKey: 'zpower' },
+  waves2_3d_freqx: { variationId: 'waves2_3d', paramKey: 'freqx' },
+  waves2_3d_freqy: { variationId: 'waves2_3d', paramKey: 'freqy' },
+  waves2_3d_freqz: { variationId: 'waves2_3d', paramKey: 'freqz' },
+  waves2_3d_scalex: { variationId: 'waves2_3d', paramKey: 'scalex' },
+  waves2_3d_scaley: { variationId: 'waves2_3d', paramKey: 'scaley' },
+  waves2_3d_scalez: { variationId: 'waves2_3d', paramKey: 'scalez' },
+  splits3d_x: { variationId: 'splits3d', paramKey: 'x' },
+  splits3d_y: { variationId: 'splits3d', paramKey: 'y' },
+  splits3d_z: { variationId: 'splits3d', paramKey: 'z' },
 };
 
 function parseFiniteFloat(raw: string | null, fallback: number): number {
@@ -692,7 +720,9 @@ export function serializeFlameXml(preset: FlamePreset): string {
         for (const spec of specs) {
           const val = group[spec.key];
           if (Number.isFinite(val)) {
-            xformAttrs.push(`${paramId}_${spec.key}="${formatXmlNumber(val)}"`);
+            const rawAttr = `${paramId}_${spec.key}`;
+            const paramAttrName = SERIALIZE_PARAM_ATTR_NAMES[rawAttr] ?? rawAttr;
+            xformAttrs.push(`${paramAttrName}="${formatXmlNumber(val)}"`);
           }
         }
       }
@@ -740,7 +770,9 @@ export function serializeFlameXml(preset: FlamePreset): string {
         for (const spec of specs) {
           const val = group[spec.key];
           if (Number.isFinite(val)) {
-            fxAttrs.push(`${paramId}_${spec.key}="${formatXmlNumber(val)}"`);
+            const rawAttr = `${paramId}_${spec.key}`;
+            const paramAttrName = SERIALIZE_PARAM_ATTR_NAMES[rawAttr] ?? rawAttr;
+            fxAttrs.push(`${paramAttrName}="${formatXmlNumber(val)}"`);
           }
         }
       }
