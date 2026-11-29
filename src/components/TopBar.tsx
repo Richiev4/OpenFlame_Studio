@@ -9,14 +9,21 @@ import {
   Eye,
   EyeOff,
   FileCode2,
+  Grid3X3,
+  HelpCircle,
   Info,
   LayoutGrid,
   RotateCcw,
+  RotateCw,
   ScrollText,
   Sparkles,
   Undo2,
   Upload,
 } from 'lucide-react';
+import {
+  COMPOSITION_GUIDE_OPTIONS,
+  type CompositionGuideMode,
+} from './CompositionOverlay';
 import { GENERATOR_OPTIONS, type GeneratorType } from '../engine/generators';
 import type { FlamePreset } from '../types/flame';
 
@@ -31,6 +38,7 @@ interface TopBarProps {
   generatorType: GeneratorType;
   showTriangles: boolean;
   showRandomStrip: boolean;
+  compositionGuide: CompositionGuideMode;
   onChangeGeneratorType: (type: GeneratorType) => void;
   onGenerateFlame: () => void;
   onOpenBatchModal: () => void;
@@ -42,12 +50,15 @@ interface TopBarProps {
   onSelectPreset: (presetId: string) => void;
   onToggleTriangles: () => void;
   onToggleRandomStrip: () => void;
+  onChangeCompositionGuide: (mode: CompositionGuideMode) => void;
+  onCycleCompositionOrientation: () => void;
   onResetCamera: () => void;
   onOpenSavedModal: () => void;
   onOpenImportFlameModal: () => void;
   onExportFlameXml: () => void;
   onOpenExportPngModal: () => void;
   onOpenAboutModal: () => void;
+  onOpenHelpModal: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -59,6 +70,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   generatorType,
   showTriangles,
   showRandomStrip,
+  compositionGuide,
   onChangeGeneratorType,
   onGenerateFlame,
   onOpenBatchModal,
@@ -70,12 +82,15 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSelectPreset,
   onToggleTriangles,
   onToggleRandomStrip,
+  onChangeCompositionGuide,
+  onCycleCompositionOrientation,
   onResetCamera,
   onOpenSavedModal,
   onOpenImportFlameModal,
   onExportFlameXml,
   onOpenExportPngModal,
   onOpenAboutModal,
+  onOpenHelpModal,
 }) => {
   const [openMenu, setOpenMenu] = useState<MenuId | null>(null);
   const menuBarRef = useRef<HTMLDivElement | null>(null);
@@ -329,6 +344,46 @@ export const TopBar: React.FC<TopBarProps> = ({
 
                 <div className="my-1.5 border-t border-[#222834]" role="separator" />
 
+                <div className="px-3 py-1 flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    <Grid3X3 className="w-3 h-3" />
+                    Composition Overlay
+                  </span>
+                  {COMPOSITION_GUIDE_OPTIONS.find((o) => o.id === compositionGuide)
+                    ?.supportsOrientation && (
+                    <button
+                      type="button"
+                      onClick={onCycleCompositionOrientation}
+                      title="Flip / rotate composition guide"
+                      className="inline-flex items-center gap-1 text-[10px] text-amber-300 hover:text-amber-200 cursor-pointer"
+                    >
+                      <RotateCw className="w-2.5 h-2.5" />
+                      Flip
+                    </button>
+                  )}
+                </div>
+
+                {COMPOSITION_GUIDE_OPTIONS.map((opt) => {
+                  const active = compositionGuide === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={active}
+                      onClick={() => runAndClose(() => onChangeCompositionGuide(opt.id))}
+                      className={`${menuItemClass} ${
+                        active ? 'text-amber-300 bg-[#1a202d]' : ''
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      {active && <Check className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                    </button>
+                  );
+                })}
+
+                <div className="my-1.5 border-t border-[#222834]" role="separator" />
+
                 <button
                   type="button"
                   role="menuitem"
@@ -343,6 +398,17 @@ export const TopBar: React.FC<TopBarProps> = ({
               </div>
             )}
           </div>
+
+          {/* Help Button */}
+          <button
+            type="button"
+            onClick={() => runAndClose(onOpenHelpModal)}
+            title="Open Help Center (? or F1)"
+            className="inline-flex items-center gap-1 h-7 px-2.5 text-xs font-medium rounded text-slate-300 hover:bg-[#161b26] hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <HelpCircle className="w-3.5 h-3.5 text-amber-400/90" />
+            Help
+          </button>
         </nav>
 
         <div className="hidden lg:flex items-center gap-2 min-w-0 pl-1">

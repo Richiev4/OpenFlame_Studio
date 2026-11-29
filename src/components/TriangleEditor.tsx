@@ -28,6 +28,8 @@ interface TriangleEditorProps {
   camera: Camera;
   width: number;
   height: number;
+  scaleWidth?: number;
+  scaleHeight?: number;
   visible: boolean;
   disabled: boolean;
   editMode: TriangleEditMode;
@@ -63,6 +65,8 @@ export const TriangleEditor: React.FC<TriangleEditorProps> = ({
   camera,
   width,
   height,
+  scaleWidth,
+  scaleHeight,
   visible,
   disabled,
   editMode,
@@ -79,6 +83,9 @@ export const TriangleEditor: React.FC<TriangleEditorProps> = ({
   if (!visible || width <= 1 || height <= 1) {
     return null;
   }
+
+  const scaleW = scaleWidth ?? width;
+  const scaleH = scaleHeight ?? height;
 
   const getLocalCoords = (clientX: number, clientY: number): Point2D => {
     const rect = svgRef.current?.getBoundingClientRect();
@@ -102,7 +109,7 @@ export const TriangleEditor: React.FC<TriangleEditorProps> = ({
     onSelectTransform(transform.id);
 
     const local = getLocalCoords(e.clientX, e.clientY);
-    const startWorld = screenToWorld(local.x, local.y, camera, width, height);
+    const startWorld = screenToWorld(local.x, local.y, camera, width, height, scaleW, scaleH);
     const initialAffine = getAffineForMode(transform, mode);
     const startAngle = Math.atan2(
       startWorld.y - initialAffine.f,
@@ -130,7 +137,7 @@ export const TriangleEditor: React.FC<TriangleEditorProps> = ({
 
     e.stopPropagation();
     const local = getLocalCoords(e.clientX, e.clientY);
-    const currentWorld = screenToWorld(local.x, local.y, camera, width, height);
+    const currentWorld = screenToWorld(local.x, local.y, camera, width, height, scaleW, scaleH);
     const m0 = session.initialAffine;
     const applyPatch = (patch: Partial<AffineMatrix>) => {
       if (session.mode === 'post') {
@@ -219,9 +226,9 @@ export const TriangleEditor: React.FC<TriangleEditorProps> = ({
     setRotatingDeltaDeg(null);
   };
 
-  const originScreen = worldToScreen(0, 0, camera, width, height);
-  const refX = worldToScreen(1, 0, camera, width, height);
-  const refY = worldToScreen(0, 1, camera, width, height);
+  const originScreen = worldToScreen(0, 0, camera, width, height, scaleW, scaleH);
+  const refX = worldToScreen(1, 0, camera, width, height, scaleW, scaleH);
+  const refY = worldToScreen(0, 1, camera, width, height, scaleW, scaleH);
 
   const visibleFinalEntries = finalTransforms
     .map((transform, index) => ({ transform, index, isFinal: true }))
@@ -260,20 +267,24 @@ export const TriangleEditor: React.FC<TriangleEditorProps> = ({
     const isMutedFx = isFinal && transform.enabled === false;
     const affine = getAffineForMode(transform, mode);
 
-    const ptO = worldToScreen(affine.c, affine.f, camera, width, height);
+    const ptO = worldToScreen(affine.c, affine.f, camera, width, height, scaleW, scaleH);
     const ptX = worldToScreen(
       affine.a + affine.c,
       affine.d + affine.f,
       camera,
       width,
-      height
+      height,
+      scaleW,
+      scaleH
     );
     const ptY = worldToScreen(
       affine.b + affine.c,
       affine.e + affine.f,
       camera,
       width,
-      height
+      height,
+      scaleW,
+      scaleH
     );
 
     const centerX = (ptO.x + ptX.x + ptY.x) / 3;
@@ -597,9 +608,9 @@ export const TriangleEditor: React.FC<TriangleEditorProps> = ({
             return null;
           }
           const color = isFinal ? '#fbbf24' : getTransformOverlayColor(index);
-          const preO = worldToScreen(transform.c, transform.f, camera, width, height);
+          const preO = worldToScreen(transform.c, transform.f, camera, width, height, scaleW, scaleH);
           const post = transform.postTransform ?? createIdentityAffine();
-          const postO = worldToScreen(post.c, post.f, camera, width, height);
+          const postO = worldToScreen(post.c, post.f, camera, width, height, scaleW, scaleH);
           return (
             <line
               key={`${transform.id}:link`}

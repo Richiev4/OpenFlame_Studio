@@ -101,9 +101,11 @@ export function worldToScreen(
   wy: number,
   camera: Camera,
   width: number,
-  height: number
+  height: number,
+  scaleWidth = width,
+  scaleHeight = height
 ): Point2D {
-  const scale = Math.min(width, height) * 0.5 * camera.zoom;
+  const scale = Math.min(scaleWidth, scaleHeight) * 0.5 * camera.zoom;
   const dx = wx - camera.x;
   const dy = wy - camera.y;
   const cosR = Math.cos(camera.rotation);
@@ -121,9 +123,11 @@ export function screenToWorld(
   sy: number,
   camera: Camera,
   width: number,
-  height: number
+  height: number,
+  scaleWidth = width,
+  scaleHeight = height
 ): Point2D {
-  const scale = Math.max(1e-6, Math.min(width, height) * 0.5 * camera.zoom);
+  const scale = Math.max(1e-6, Math.min(scaleWidth, scaleHeight) * 0.5 * camera.zoom);
   const rx = (sx - width * 0.5) / scale;
   const ry = -(sy - height * 0.5) / scale;
   const cosR = Math.cos(camera.rotation);
@@ -139,6 +143,9 @@ export class FlameRenderer {
   private ctx: CanvasRenderingContext2D;
   private width = 1;
   private height = 1;
+  private dpr = 1;
+  private scaleRefCssWidth: number | null = null;
+  private scaleRefCssHeight: number | null = null;
   private histogramStride: 2 | 4 = 2;
   private histogram: Float32Array;
   private imageData: ImageData;
@@ -202,9 +209,10 @@ export class FlameRenderer {
         : 1;
     const nextW = Math.max(1, Math.floor(width * dpr));
     const nextH = Math.max(1, Math.floor(height * dpr));
-    if (nextW === this.width && nextH === this.height) {
+    if (nextW === this.width && nextH === this.height && dpr === this.dpr) {
       return;
     }
+    this.dpr = dpr;
     this.width = nextW;
     this.height = nextH;
     this.canvas.width = nextW;
@@ -214,6 +222,24 @@ export class FlameRenderer {
     this.denoisedImageData = null;
     this.displayImageData = null;
     this.resetHistogram();
+  }
+
+  public setScaleReferenceSize(width: number | null, height: number | null): void {
+    const nextW = width !== null && Number.isFinite(width) && width > 0 ? Math.max(1, Math.floor(width)) : null;
+    const nextH = height !== null && Number.isFinite(height) && height > 0 ? Math.max(1, Math.floor(height)) : null;
+    if (nextW === this.scaleRefCssWidth && nextH === this.scaleRefCssHeight) {
+      return;
+    }
+    this.scaleRefCssWidth = nextW;
+    this.scaleRefCssHeight = nextH;
+    this.resetHistogram();
+  }
+
+  private getScaleMinDim(): number {
+    if (this.scaleRefCssWidth !== null && this.scaleRefCssHeight !== null) {
+      return Math.max(1, Math.min(this.scaleRefCssWidth, this.scaleRefCssHeight) * this.dpr);
+    }
+    return Math.min(this.width, this.height);
   }
 
   private compileSubFlame(
@@ -928,7 +954,7 @@ export class FlameRenderer {
     const subOut = this.subOutPoint;
     const camX = this.camera.x;
     const camY = this.camera.y;
-    const scale = Math.min(w, h) * 0.5 * this.camera.zoom;
+    const scale = this.getScaleMinDim() * 0.5 * this.camera.zoom;
     const halfW = w * 0.5;
     const halfH = h * 0.5;
     const cosR = Math.cos(this.camera.rotation);
@@ -1265,7 +1291,7 @@ export class FlameRenderer {
     const vibrancy = Math.max(0, Math.min(1, this.toneMapping.vibrancy));
     const oneMinusVib = 1 - vibrancy;
 
-    const minDim = Math.min(this.width, this.height);
+    const minDim = this.getScaleMinDim();
     const baseScale = minDim * 0.5 * 0.7;
     const currentScale = Math.max(1e-6, minDim * 0.5 * this.camera.zoom);
     const densityScale = Math.max(0.05, Math.min(4.0, (baseScale / currentScale) ** 2));

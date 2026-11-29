@@ -1,8 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, CheckCircle2, Download, Pause, Play, RefreshCw, RotateCw, Sparkles, X } from 'lucide-react';
+import { Check, Download, Pause, Play, RefreshCw, RotateCw, X } from 'lucide-react';
 import { AboutModal } from './components/AboutModal';
 import { BatchModal, type BatchModalMode } from './components/BatchModal';
+import {
+  CompositionGuideControl,
+  CompositionOverlay,
+  type CompositionGuideMode,
+} from './components/CompositionOverlay';
 import { ControlPanel } from './components/ControlPanel';
+import { HelpModal } from './components/HelpModal';
 import { ImportFlameModal } from './components/ImportFlameModal';
 import { RandomFlameStrip } from './components/RandomFlameStrip';
 import { SaveBeforeSwitchModal } from './components/SaveBeforeSwitchModal';
@@ -10,6 +16,12 @@ import { SavedFlamesModal } from './components/SavedFlamesModal';
 import { ScriptsModal, type ExecutedScriptSource } from './components/ScriptsModal';
 import { TopBar } from './components/TopBar';
 import { TriangleEditor } from './components/TriangleEditor';
+import {
+  computeFittedFrameSize,
+  resolveTargetAspectRatio,
+  ViewportSizer,
+  type ViewportSizerValue,
+} from './components/ViewportSizer';
 import {
   DEFAULT_DENOISE_STRENGTH,
   DEFAULT_TARGET_SAMPLES,
@@ -174,10 +186,21 @@ export default function App() {
   );
   const [showTriangles, setShowTriangles] = useState<boolean>(true);
   const [showRandomStrip, setShowRandomStrip] = useState<boolean>(true);
+  const [compositionGuide, setCompositionGuide] = useState<CompositionGuideMode>('none');
+  const [compositionOrientation, setCompositionOrientation] = useState<number>(0);
   const [generatorType, setGeneratorType] = useState<GeneratorType>('random-all');
   const [customFlameName, setCustomFlameName] = useState<string | null>(null);
   const [loadedBaseCamera, setLoadedBaseCamera] = useState<Camera>(initialPreset.camera);
   const [triangleEditMode, setTriangleEditMode] = useState<TriangleEditMode>('pre');
+  const [viewportSizer, setViewportSizer] = useState<ViewportSizerValue>({
+    presetId: 'fit',
+    customWidth: 16,
+    customHeight: 9,
+  });
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
+    width: 800,
+    height: 600,
+  });
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({
     width: 800,
     height: 600,
@@ -215,6 +238,7 @@ export default function App() {
   const [savedModalOpen, setSavedModalOpen] = useState<boolean>(false);
   const [importFlameModalOpen, setImportFlameModalOpen] = useState<boolean>(false);
   const [aboutModalOpen, setAboutModalOpen] = useState<boolean>(false);
+  const [helpModalOpen, setHelpModalOpen] = useState<boolean>(false);
   const [batchModalOpen, setBatchModalOpen] = useState<boolean>(false);
   const [batchModalMode, setBatchModalMode] = useState<BatchModalMode>('random');
   const [mutateBaseFlame, setMutateBaseFlame] = useState<FlamePreset | undefined>(undefined);
@@ -229,7 +253,20 @@ export default function App() {
   const [quickSaveSuccess, setQuickSaveSuccess] = useState<boolean>(false);
 
   const gradientLUT = useMemo(() => buildGradientLUT(gradientStops), [gradientStops]);
+  const targetAspectRatio = useMemo(
+    () => resolveTargetAspectRatio(viewportSizer),
+    [viewportSizer]
+  );
+  const fittedFrameSize = useMemo(
+    () => computeFittedFrameSize(stageSize.width, stageSize.height, targetAspectRatio),
+    [stageSize.height, stageSize.width, targetAspectRatio]
+  );
+  const scaleRefWidth =
+    targetAspectRatio !== null ? fittedFrameSize.width : viewportSize.width;
+  const scaleRefHeight =
+    targetAspectRatio !== null ? fittedFrameSize.height : viewportSize.height;
 
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<FlameRenderer | null>(null);
@@ -262,6 +299,16 @@ export default function App() {
 
     const renderer = new FlameRenderer(canvas);
     rendererRef.current = renderer;
+
+    const stageEl = stageRef.current;
+    if (stageEl) {
+      const stageRect = stageEl.getBoundingClientRect();
+      const sW = Math.max(1, Math.floor(stageRect.width));
+      const sH = Math.max(1, Math.floor(stageRect.height));
+      setStageSize((prev) =>
+        prev.width === sW && prev.height === sH ? prev : { width: sW, height: sH }
+      );
+    }
 
     const container = viewportRef.current;
     if (container) {
@@ -371,22 +418,41 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const stageEl = stageRef.current;
     const container = viewportRef.current;
-    if (!container) return;
+    if (!stageEl && !container) return;
 
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (!entry) return;
-      const w = Math.max(1, Math.floor(entry.contentRect.width));
-      const h = Math.max(1, Math.floor(entry.contentRect.height));
-      setViewportSize((prev) =>
-        prev.width === w && prev.height === h ? prev : { width: w, height: h }
-      );
-      rendererRef.current?.resize(w, h);
-    });
+    const stageObserver = stageEl
+      ? new ResizeObserver((entries) => {
+          const entry = entries[0];
+          if (!entry) return;
+          const w = Math.max(1, Math.floor(entry.contentRect.width));
+          const h = Math.max(1, Math.floor(entry.contentRect.height));
+          setStageSize((prev) =>
+            prev.width === w && prev.height === h ? prev : { width: w, height: h }
+          );
+        })
+      : null;
 
-    observer.observe(container);
-    return () => observer.disconnect();
+    const viewportObserver = container
+      ? new ResizeObserver((entries) => {
+          const entry = entries[0];
+          if (!entry) return;
+          const w = Math.max(1, Math.floor(entry.contentRect.width));
+          const h = Math.max(1, Math.floor(entry.contentRect.height));
+          setViewportSize((prev) =>
+            prev.width === w && prev.height === h ? prev : { width: w, height: h }
+          );
+          rendererRef.current?.resize(w, h);
+        })
+      : null;
+
+    if (stageEl && stageObserver) stageObserver.observe(stageEl);
+    if (container && viewportObserver) viewportObserver.observe(container);
+    return () => {
+      stageObserver?.disconnect();
+      viewportObserver?.disconnect();
+    };
   }, []);
 
   useEffect(() => {
@@ -434,6 +500,14 @@ export default function App() {
   }, [denoiseStrength]);
 
   useEffect(() => {
+    if (targetAspectRatio !== null) {
+      rendererRef.current?.setScaleReferenceSize(fittedFrameSize.width, fittedFrameSize.height);
+    } else {
+      rendererRef.current?.setScaleReferenceSize(null, null);
+    }
+  }, [fittedFrameSize.height, fittedFrameSize.width, targetAspectRatio]);
+
+  useEffect(() => {
     return () => {
       exporterRef.current?.cancel();
       if (quickSaveTimerRef.current !== null) {
@@ -456,9 +530,22 @@ export default function App() {
         setCtrlPressed(true);
         return;
       }
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      const isEditingText =
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        Boolean(target?.isContentEditable);
+
+      if ((e.key === 'F1' || (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey)) && !isEditingText) {
+        e.preventDefault();
+        setHelpModalOpen((prev) => (e.key === 'F1' ? !prev : true));
+        return;
+      }
+
       if (e.code !== 'Space') return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (isEditingText) return;
       e.preventDefault();
       setSpacePressed(true);
     };
@@ -1290,6 +1377,7 @@ export default function App() {
   const handleCloseSavedModal = useCallback(() => setSavedModalOpen(false), []);
   const handleCloseImportFlameModal = useCallback(() => setImportFlameModalOpen(false), []);
   const handleCloseAboutModal = useCallback(() => setAboutModalOpen(false), []);
+  const handleCloseHelpModal = useCallback(() => setHelpModalOpen(false), []);
   const handleCloseBatchModal = useCallback(() => setBatchModalOpen(false), []);
   const handleCloseScriptsModal = useCallback(() => setScriptsModalOpen(false), []);
 
@@ -1386,26 +1474,36 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    const container = viewportRef.current;
-    if (!container) return;
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const rect = container.getBoundingClientRect();
+      const rect = (viewportRef.current ?? stageEl).getBoundingClientRect();
       const localX = e.clientX - rect.left;
       const localY = e.clientY - rect.top;
       const zoomFactor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
 
       setCamera((prev) => {
         const nextZoom = Math.max(0.05, Math.min(40, prev.zoom * zoomFactor));
-        const before = screenToWorld(localX, localY, prev, viewportSize.width, viewportSize.height);
+        const before = screenToWorld(
+          localX,
+          localY,
+          prev,
+          viewportSize.width,
+          viewportSize.height,
+          scaleRefWidth,
+          scaleRefHeight
+        );
         const provisional = { ...prev, zoom: nextZoom };
         const after = screenToWorld(
           localX,
           localY,
           provisional,
           viewportSize.width,
-          viewportSize.height
+          viewportSize.height,
+          scaleRefWidth,
+          scaleRefHeight
         );
 
         return {
@@ -1416,16 +1514,16 @@ export default function App() {
       });
     };
 
-    container.addEventListener('wheel', onWheel, { passive: false });
-    return () => container.removeEventListener('wheel', onWheel);
-  }, [viewportSize.height, viewportSize.width]);
+    stageEl.addEventListener('wheel', onWheel, { passive: false });
+    return () => stageEl.removeEventListener('wheel', onWheel);
+  }, [scaleRefHeight, scaleRefWidth, viewportSize.height, viewportSize.width]);
 
   const handleViewportPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       const isCtrlRotate = (ctrlPressed || e.ctrlKey) && e.button === 0 && !spacePressed;
       if (isCtrlRotate) {
         e.preventDefault();
-        const rect = e.currentTarget.getBoundingClientRect();
+        const rect = (viewportRef.current ?? e.currentTarget).getBoundingClientRect();
         const centerX = rect.left + rect.width * 0.5;
         const centerY = rect.top + rect.height * 0.5;
         const startAngle = Math.atan2(-(e.clientY - centerY), e.clientX - centerX);
@@ -1486,7 +1584,7 @@ export default function App() {
       const dxScreen = e.clientX - pan.startX;
       const dyScreen = e.clientY - pan.startY;
       const scale =
-        Math.max(1e-6, Math.min(viewportSize.width, viewportSize.height) * 0.5 * pan.initialCamera.zoom);
+        Math.max(1e-6, Math.min(scaleRefWidth, scaleRefHeight) * 0.5 * pan.initialCamera.zoom);
 
       const rx = -dxScreen / scale;
       const ry = dyScreen / scale;
@@ -1499,7 +1597,7 @@ export default function App() {
         y: pan.initialCamera.y - rx * sinR + ry * cosR,
       });
     },
-    [viewportSize.height, viewportSize.width]
+    [scaleRefHeight, scaleRefWidth]
   );
 
   const handleViewportPointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
@@ -1524,6 +1622,7 @@ export default function App() {
         generatorType={generatorType}
         showTriangles={showTriangles}
         showRandomStrip={showRandomStrip}
+        compositionGuide={compositionGuide}
         onChangeGeneratorType={setGeneratorType}
         onGenerateFlame={handleGenerateFlame}
         onOpenBatchModal={handleOpenRandomBatch}
@@ -1535,6 +1634,10 @@ export default function App() {
         onSelectPreset={handleSelectPreset}
         onToggleTriangles={() => setShowTriangles((v) => !v)}
         onToggleRandomStrip={() => setShowRandomStrip((v) => !v)}
+        onChangeCompositionGuide={setCompositionGuide}
+        onCycleCompositionOrientation={() =>
+          setCompositionOrientation((prev) => (prev + 1) % 4)
+        }
         onResetCamera={handleResetCamera}
         onOpenSavedModal={() => {
           setStorageError(null);
@@ -1547,6 +1650,7 @@ export default function App() {
           setExportModalOpen(true);
         }}
         onOpenAboutModal={() => setAboutModalOpen(true)}
+        onOpenHelpModal={() => setHelpModalOpen(true)}
       />
 
       <main className="flex-1 flex min-h-0">
@@ -1558,7 +1662,7 @@ export default function App() {
         )}
 
         <div
-          ref={viewportRef}
+          ref={stageRef}
           onPointerDown={handleViewportPointerDown}
           onPointerMove={handleViewportPointerMove}
           onPointerUp={handleViewportPointerUp}
@@ -1569,9 +1673,7 @@ export default function App() {
           onAuxClick={(e) => {
             if (e.button === 1) e.preventDefault();
           }}
-          className={`flex-1 relative overflow-hidden select-none ${
-            transparentBackground ? 'checkerboard-bg' : 'bg-[#07080b]'
-          } ${
+          className={`flex-1 relative overflow-hidden flex items-center justify-center select-none bg-[#050608] ${
             isPanning || isRotating
               ? 'cursor-grabbing'
               : spacePressed || ctrlPressed
@@ -1579,23 +1681,65 @@ export default function App() {
                 : 'cursor-crosshair'
           }`}
         >
-          <canvas ref={canvasRef} className="block w-full h-full" />
+          <div
+            ref={viewportRef}
+            className={`relative w-full h-full overflow-hidden ${
+              transparentBackground ? 'checkerboard-bg' : 'bg-[#07080b]'
+            }`}
+          >
+            <canvas ref={canvasRef} className="block w-full h-full" />
 
-          <TriangleEditor
-            transforms={transforms}
-            finalTransforms={finalTransforms}
-            selectedTransformId={selectedTransformId}
-            camera={camera}
-            width={viewportSize.width}
-            height={viewportSize.height}
-            visible={showTriangles}
-            disabled={spacePressed || isPanning || ctrlPressed || isRotating}
-            editMode={triangleEditMode}
-            onChangeEditMode={setTriangleEditMode}
-            onSelectTransform={setSelectedTransformId}
-            onUpdateTransform={handleUpdateTransform}
-            onUpdatePostTransform={handleUpdatePostTransform}
-          />
+            {targetAspectRatio !== null ? (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden"
+              >
+                <div
+                  style={{
+                    width: `${fittedFrameSize.width}px`,
+                    height: `${fittedFrameSize.height}px`,
+                  }}
+                  className="relative shrink-0 border border-amber-400/55 shadow-[0_0_0_9999px_rgba(5,6,8,0.58)]"
+                >
+                  <CompositionOverlay
+                    mode={compositionGuide}
+                    orientation={compositionOrientation}
+                    width={fittedFrameSize.width}
+                    height={fittedFrameSize.height}
+                  />
+                  <span className="absolute -top-px -left-px w-3 h-3 border-t-2 border-l-2 border-amber-300/90" />
+                  <span className="absolute -top-px -right-px w-3 h-3 border-t-2 border-r-2 border-amber-300/90" />
+                  <span className="absolute -bottom-px -left-px w-3 h-3 border-b-2 border-l-2 border-amber-300/90" />
+                  <span className="absolute -bottom-px -right-px w-3 h-3 border-b-2 border-r-2 border-amber-300/90" />
+                </div>
+              </div>
+            ) : (
+              <CompositionOverlay
+                mode={compositionGuide}
+                orientation={compositionOrientation}
+                width={viewportSize.width}
+                height={viewportSize.height}
+              />
+            )}
+
+            <TriangleEditor
+              transforms={transforms}
+              finalTransforms={finalTransforms}
+              selectedTransformId={selectedTransformId}
+              camera={camera}
+              width={viewportSize.width}
+              height={viewportSize.height}
+              scaleWidth={scaleRefWidth}
+              scaleHeight={scaleRefHeight}
+              visible={showTriangles}
+              disabled={spacePressed || isPanning || ctrlPressed || isRotating}
+              editMode={triangleEditMode}
+              onChangeEditMode={setTriangleEditMode}
+              onSelectTransform={setSelectedTransformId}
+              onUpdateTransform={handleUpdateTransform}
+              onUpdatePostTransform={handleUpdatePostTransform}
+            />
+          </div>
 
           {(activeSavedFlame || lastExecutedScript) && (
             <div
@@ -1667,48 +1811,87 @@ export default function App() {
             </div>
           )}
 
-          <div className="pointer-events-none absolute left-4 bottom-3.5 flex flex-col gap-1 text-[11px] font-mono tabular-nums text-slate-400/90">
-            <div className="flex flex-wrap items-center gap-2">
-              <span>Zoom {camera.zoom.toFixed(2)}x</span>
-              <span aria-hidden="true">·</span>
-              <span>
-                Rot {Math.round(normalizeDegrees((camera.rotation * 180) / Math.PI))}°
-              </span>
-              {((camera.camPitch ?? 0) !== 0 || (camera.camYaw ?? 0) !== 0) && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    3D ({Math.round(camera.camPitch ?? 0)}°/{Math.round(camera.camYaw ?? 0)}°)
-                  </span>
-                </>
+          <div className="pointer-events-none absolute inset-x-4 bottom-3 z-10 flex items-end justify-between gap-4">
+            <div className="min-w-0 flex-1 flex flex-col gap-1 text-[11px] font-mono tabular-nums text-slate-400/90">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="whitespace-nowrap">Zoom {camera.zoom.toFixed(2)}x</span>
+                <span aria-hidden="true">·</span>
+                <span className="whitespace-nowrap">
+                  Rot {Math.round(normalizeDegrees((camera.rotation * 180) / Math.PI))}°
+                </span>
+                {((camera.camPitch ?? 0) !== 0 || (camera.camYaw ?? 0) !== 0) && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="whitespace-nowrap">
+                      3D ({Math.round(camera.camPitch ?? 0)}°/{Math.round(camera.camYaw ?? 0)}°)
+                    </span>
+                  </>
+                )}
+                <span aria-hidden="true">·</span>
+                <span className="whitespace-nowrap">
+                  Center ({camera.x.toFixed(2)}, {camera.y.toFixed(2)})
+                </span>
+                <span aria-hidden="true">·</span>
+                <span
+                  className={`whitespace-nowrap ${
+                    stats.targetReached ? 'text-emerald-300' : 'text-slate-300'
+                  }`}
+                >
+                  {formatSampleCount(stats.totalSamples)}
+                  {stats.targetSamples > 0
+                    ? ` / ${formatSampleCount(stats.targetSamples)} samples`
+                    : ' / ∞ samples'}
+                </span>
+                {(stats.targetReached || stats.isPaused) && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span
+                      className={`font-sans font-medium whitespace-nowrap ${
+                        stats.targetReached ? 'text-emerald-400' : 'text-amber-300'
+                      }`}
+                    >
+                      {stats.targetReached ? 'Target Reached' : 'Paused'}
+                    </span>
+                  </>
+                )}
+                {stats.isDenoised && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-sans font-medium text-sky-300 whitespace-nowrap">
+                      Denoised
+                    </span>
+                  </>
+                )}
+              </div>
+              {stats.targetSamples > 0 && (
+                <div
+                  className="h-1 w-64 max-w-full bg-[#141821]/90 rounded-full overflow-hidden border border-[#222834]/80"
+                  role="progressbar"
+                  aria-label="Viewport render progress"
+                  aria-valuemin={0}
+                  aria-valuemax={stats.targetSamples}
+                  aria-valuenow={stats.totalSamples}
+                >
+                  <div
+                    className={`h-full transition-[width] duration-150 ${
+                      stats.targetReached
+                        ? 'bg-emerald-400'
+                        : stats.isPaused
+                          ? 'bg-amber-400/70'
+                          : 'bg-amber-500'
+                    }`}
+                    style={{
+                      width: `${Math.min(100, (stats.totalSamples / stats.targetSamples) * 100)}%`,
+                    }}
+                  />
+                </div>
               )}
-              <span aria-hidden="true">·</span>
-              <span>
-                Center ({camera.x.toFixed(2)}, {camera.y.toFixed(2)})
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className={stats.targetReached ? 'text-emerald-300' : 'text-slate-300'}>
-                {formatSampleCount(stats.totalSamples)}
-                {stats.targetSamples > 0
-                  ? ` / ${formatSampleCount(stats.targetSamples)} samples`
-                  : ' / ∞ samples'}
-              </span>
-              {stats.targetReached ? (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 font-sans text-[10px] font-semibold tracking-wide">
-                  <CheckCircle2 className="w-3 h-3" />
-                  Target Reached
-                </span>
-              ) : stats.isPaused ? (
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 font-sans text-[10px] font-semibold tracking-wide">
-                  Paused
-                </span>
-              ) : null}
-              {stats.isDenoised && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/40 text-sky-300 font-sans text-[10px] font-semibold tracking-wide">
-                  <Sparkles className="w-3 h-3" />
-                  Denoised
-                </span>
-              )}
+              <div className="text-[10px] font-sans text-slate-500 truncate">
+                Scroll to zoom · Space+Drag or Middle-Click to pan · Ctrl+Drag to rotate (Shift snaps 15°)
+              </div>
+            </div>
+
+            <div className="shrink-0 flex items-center gap-1.5">
               <button
                 type="button"
                 onPointerDown={(e) => e.stopPropagation()}
@@ -1720,50 +1903,43 @@ export default function App() {
                       ? 'Resume progressive rendering'
                       : 'Pause progressive rendering'
                 }
-                className={`pointer-events-auto inline-flex items-center gap-1 px-2 py-0.5 rounded border font-sans text-[11px] font-medium transition-colors cursor-pointer ${
+                className={`pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md backdrop-blur-sm border shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   stats.isPaused
-                    ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-500/50 text-amber-200'
-                    : 'bg-[#12161f]/90 hover:bg-[#1b2230] border-[#283144] text-slate-200'
+                    ? 'bg-[#171d29]/95 hover:bg-[#1f2737] border-amber-500/60 text-amber-200'
+                    : 'bg-[#0e1117]/90 hover:bg-[#1a202d] border-[#252c3b] hover:border-amber-500/50 text-slate-200'
                 }`}
               >
                 {stats.isPaused ? (
                   <>
-                    <Play className="w-2.5 h-2.5 fill-current" />
+                    <Play className="w-3 h-3 fill-current text-amber-400" />
                     Resume
                   </>
                 ) : (
                   <>
-                    <Pause className="w-2.5 h-2.5 fill-current" />
+                    <Pause className="w-3 h-3 fill-current text-slate-400" />
                     Pause
                   </>
                 )}
               </button>
-            </div>
-            {stats.targetSamples > 0 && (
-              <div
-                className="h-1 w-64 max-w-[70vw] bg-[#141821]/90 rounded-full overflow-hidden border border-[#222834]/80"
-                role="progressbar"
-                aria-label="Viewport render progress"
-                aria-valuemin={0}
-                aria-valuemax={stats.targetSamples}
-                aria-valuenow={stats.totalSamples}
-              >
-                <div
-                  className={`h-full transition-[width] duration-150 ${
-                    stats.targetReached
-                      ? 'bg-emerald-400'
-                      : stats.isPaused
-                        ? 'bg-amber-400/70'
-                        : 'bg-amber-500'
-                  }`}
-                  style={{
-                    width: `${Math.min(100, (stats.totalSamples / stats.targetSamples) * 100)}%`,
-                  }}
-                />
-              </div>
-            )}
-            <div className="text-[10px] font-sans text-slate-500">
-              Scroll to zoom · Space+Drag or Middle-Click to pan · Ctrl+Drag to rotate (Shift snaps 15°)
+              <span
+                className="h-4 w-px bg-[#252c3b] mx-0.5 shrink-0"
+                aria-hidden="true"
+              />
+              <CompositionGuideControl
+                mode={compositionGuide}
+                orientation={compositionOrientation}
+                onChangeMode={setCompositionGuide}
+                onCycleOrientation={() =>
+                  setCompositionOrientation((prev) => (prev + 1) % 4)
+                }
+              />
+              <ViewportSizer
+                value={viewportSizer}
+                viewportSize={
+                  targetAspectRatio !== null ? fittedFrameSize : viewportSize
+                }
+                onChange={setViewportSizer}
+              />
             </div>
           </div>
         </div>
@@ -2077,6 +2253,10 @@ export default function App() {
       <AboutModal
         open={aboutModalOpen}
         onClose={handleCloseAboutModal}
+      />
+      <HelpModal
+        open={helpModalOpen}
+        onClose={handleCloseHelpModal}
       />
       <BatchModal
         open={batchModalOpen}
