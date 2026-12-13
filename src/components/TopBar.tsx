@@ -28,7 +28,9 @@ import {
   type CompositionGuideMode,
 } from './CompositionOverlay';
 import { GENERATOR_OPTIONS, type GeneratorType } from '../engine/generators';
-import type { FlamePreset } from '../types/flame';
+import type { FlameScript } from '../engine/flameScripts';
+import type { FlamePreset, SavedScript } from '../types/flame';
+import { QuickScriptMenu } from './QuickScriptMenu';
 
 type MenuId = 'file' | 'presets' | 'view' | 'extra';
 
@@ -50,6 +52,17 @@ interface TopBarProps {
   onOpenBatchModal: () => void;
   onOpenMutateModal: () => void;
   onOpenScriptsModal: () => void;
+  onOpenScriptsEditor: () => void;
+  quickScriptsOpen: boolean;
+  onQuickScriptsOpenChange: (open: boolean) => void;
+  savedScripts: readonly SavedScript[];
+  favoriteScriptKeys: readonly string[];
+  recentScriptKeys: readonly string[];
+  onRunBuiltInScript: (script: FlameScript) => void;
+  onPreviewBuiltInScript: (script: FlameScript) => void;
+  onRunSavedScript: (saved: SavedScript) => { ok: boolean; error?: string };
+  onPreviewSavedScript: (saved: SavedScript) => void;
+  onToggleFavoriteScript: (scriptKey: string) => void;
   canRevertScript: boolean;
   lastAppliedScriptName: string | null;
   onRevertScript: () => void;
@@ -88,6 +101,17 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenBatchModal,
   onOpenMutateModal,
   onOpenScriptsModal,
+  onOpenScriptsEditor,
+  quickScriptsOpen,
+  onQuickScriptsOpenChange,
+  savedScripts,
+  favoriteScriptKeys,
+  recentScriptKeys,
+  onRunBuiltInScript,
+  onPreviewBuiltInScript,
+  onRunSavedScript,
+  onPreviewSavedScript,
+  onToggleFavoriteScript,
   canRevertScript,
   lastAppliedScriptName,
   onRevertScript,
@@ -138,17 +162,25 @@ export const TopBar: React.FC<TopBarProps> = ({
   }, [activePresetId]);
 
   useEffect(() => {
-    if (!openMenu) return;
+    if (quickScriptsOpen) {
+      setOpenMenu(null);
+    }
+  }, [quickScriptsOpen]);
+
+  useEffect(() => {
+    if (!openMenu && !quickScriptsOpen) return;
 
     const handlePointerDown = (e: MouseEvent) => {
       if (menuBarRef.current && !menuBarRef.current.contains(e.target as Node)) {
         setOpenMenu(null);
+        onQuickScriptsOpenChange(false);
       }
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOpenMenu(null);
+        onQuickScriptsOpenChange(false);
       }
     };
 
@@ -158,13 +190,19 @@ export const TopBar: React.FC<TopBarProps> = ({
       window.removeEventListener('mousedown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [openMenu]);
+  }, [onQuickScriptsOpenChange, openMenu, quickScriptsOpen]);
 
   const toggleMenu = (menu: MenuId) => {
+    onQuickScriptsOpenChange(false);
     setOpenMenu((curr) => (curr === menu ? null : menu));
   };
 
   const handleMenuHover = (menu: MenuId) => {
+    if (quickScriptsOpen) {
+      onQuickScriptsOpenChange(false);
+      setOpenMenu(menu);
+      return;
+    }
     if (openMenu !== null && openMenu !== menu) {
       setOpenMenu(menu);
     }
@@ -173,6 +211,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const runAndClose = (fn: () => void) => {
     fn();
     setOpenMenu(null);
+    onQuickScriptsOpenChange(false);
   };
 
   const menuTriggerClass = (menu: MenuId) =>
@@ -181,6 +220,12 @@ export const TopBar: React.FC<TopBarProps> = ({
         ? 'bg-[#1d2331] text-slate-100'
         : 'text-slate-300 hover:bg-[#161b26] hover:text-slate-100'
     }`;
+
+  const quickScriptsTriggerClass = `inline-flex items-center gap-1.5 h-7 px-2.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+    quickScriptsOpen
+      ? 'bg-[#1d2331] text-slate-100'
+      : 'text-slate-300 hover:bg-[#161b26] hover:text-slate-100'
+  }`;
 
   const menuPanelClass =
     'absolute left-0 top-full mt-1.5 z-50 min-w-[216px] py-1.5 bg-[#12161f] border border-[#262d3d] rounded-md shadow-2xl';
@@ -360,6 +405,33 @@ export const TopBar: React.FC<TopBarProps> = ({
               </div>
             )}
           </div>
+
+          {/* Quick Scripts Menu */}
+          <QuickScriptMenu
+            open={quickScriptsOpen}
+            savedScripts={savedScripts}
+            favoriteScriptKeys={favoriteScriptKeys}
+            recentScriptKeys={recentScriptKeys}
+            triggerClassName={quickScriptsTriggerClass}
+            onToggleOpen={() => {
+              setOpenMenu(null);
+              onQuickScriptsOpenChange(!quickScriptsOpen);
+            }}
+            onHoverOpen={() => {
+              if (openMenu !== null) {
+                setOpenMenu(null);
+                onQuickScriptsOpenChange(true);
+              }
+            }}
+            onClose={() => onQuickScriptsOpenChange(false)}
+            onRunBuiltIn={onRunBuiltInScript}
+            onPreviewBuiltIn={onPreviewBuiltInScript}
+            onRunSaved={onRunSavedScript}
+            onPreviewSaved={onPreviewSavedScript}
+            onToggleFavorite={onToggleFavoriteScript}
+            onOpenScriptBrowser={onOpenScriptsModal}
+            onOpenCustomEditor={onOpenScriptsEditor}
+          />
 
           {/* View Menu */}
           <div className="relative">

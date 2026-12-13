@@ -1,10 +1,12 @@
 import type {
+  BokehShape,
   Camera,
   ColoringMode,
   Point2D,
   Point3D,
   PostProcessSettings,
   RenderStats,
+  SolidShadingSettings,
   SubFlameColorMode,
   SubFlameConfig,
   ToneMapping,
@@ -73,8 +75,17 @@ interface CompiledTransform {
   variations: CompiledVariation[];
   variationParams: VariationParams;
   hasFlatten: boolean;
+  hasPreFlatten: boolean;
+  preRotateXWeight: number;
+  preRotateYWeight: number;
+  preZTranslateWeight: number;
+  preZScaleWeight: number;
+  hasPreZScale: boolean;
   postRotateXWeight: number;
   postRotateYWeight: number;
+  postZTranslateWeight: number;
+  postZScaleWeight: number;
+  hasPostZScale: boolean;
   subflameWeight: number;
   subflame: CompiledSubFlame | null;
 }
@@ -95,8 +106,56 @@ const BG_R = 7;
 const BG_G = 8;
 const BG_B = 11;
 const INV_255 = 1 / 255;
+const Z_EMPTY = -1e9;
+const Z_EMPTY_THRESHOLD = -1e8;
 export const DEFAULT_TARGET_SAMPLES = 50_000_000;
 export const DEFAULT_DENOISE_STRENGTH = 0.5;
+
+export const DEFAULT_SOLID_SHADING_SETTINGS: Readonly<SolidShadingSettings> = {
+  mode: 'flame',
+  ambient: 0.34,
+  diffuse: 0.85,
+  specular: 0.45,
+  shininess: 20,
+  lightAzimuth: 40,
+  lightElevation: 45,
+  depthFog: 0.25,
+  aoStrength: 0.35,
+};
+
+export function cloneSolidShadingSettings(
+  settings?: Partial<SolidShadingSettings>
+): SolidShadingSettings {
+  const mode =
+    settings?.mode === 'solid' || settings?.mode === 'depth' || settings?.mode === 'flame'
+      ? settings.mode
+      : DEFAULT_SOLID_SHADING_SETTINGS.mode;
+  const num = (val: unknown, fallback: number, min: number, max: number): number =>
+    typeof val === 'number' && Number.isFinite(val)
+      ? Math.max(min, Math.min(max, val))
+      : fallback;
+  return {
+    mode,
+    ambient: num(settings?.ambient, DEFAULT_SOLID_SHADING_SETTINGS.ambient, 0, 1),
+    diffuse: num(settings?.diffuse, DEFAULT_SOLID_SHADING_SETTINGS.diffuse, 0, 2),
+    specular: num(settings?.specular, DEFAULT_SOLID_SHADING_SETTINGS.specular, 0, 2),
+    shininess: num(settings?.shininess, DEFAULT_SOLID_SHADING_SETTINGS.shininess, 4, 64),
+    lightAzimuth: num(
+      settings?.lightAzimuth,
+      DEFAULT_SOLID_SHADING_SETTINGS.lightAzimuth,
+      -180,
+      180
+    ),
+    lightElevation: num(
+      settings?.lightElevation,
+      DEFAULT_SOLID_SHADING_SETTINGS.lightElevation,
+      -90,
+      90
+    ),
+    depthFog: num(settings?.depthFog, DEFAULT_SOLID_SHADING_SETTINGS.depthFog, 0, 1),
+    aoStrength: num(settings?.aoStrength, DEFAULT_SOLID_SHADING_SETTINGS.aoStrength, 0, 1),
+  };
+}
 
 export function worldToScreen(
   wx: number,
@@ -150,6 +209,8 @@ export class FlameRenderer {
   private scaleRefCssHeight: number | null = null;
   private histogramStride: 2 | 4 = 2;
   private histogram: Float32Array;
+  private zBuffer: Float32Array;
+  private solidFrontBuffer: Float32Array | null = null;
   private imageData: ImageData;
   private denoisedImageData: ImageData | null = null;
   private displayImageData: ImageData | null = null;
@@ -161,6 +222,7 @@ export class FlameRenderer {
   private camera: Camera = { x: 0, y: 0, zoom: 0.7, rotation: 0 };
   private toneMapping: ToneMapping = { gamma: 2.2, brightness: 4.5, vibrancy: 0.75 };
   private postProcess: PostProcessSettings = createDefaultPostProcessSettings();
+  private solidShading: SolidShadingSettings = cloneSolidShadingSettings();
   private gradientLUT: Uint8ClampedArray = buildGradientLUT(GRADIENT_PRESETS[0].stops);
   private coloringMode: ColoringMode = 'ifs';
   private colorScale = 1.0;
@@ -200,6 +262,8 @@ export class FlameRenderer {
     }
     this.ctx = context;
     this.histogram = new Float32Array(this.histogramStride);
+    this.zBuffer = new Float32Array(1);
+    this.zBuffer[0] = Z_EMPTY;
     this.imageData = this.ctx.createImageData(1, 1);
     this.reseedTrajectory();
   }
@@ -220,6 +284,11 @@ export class FlameRenderer {
     this.canvas.width = nextW;
     this.canvas.height = nextH;
     this.histogram = new Float32Array(nextW * nextH * this.histogramStride);
+    this.zBuffer = new Float32Array(nextW * nextH);
+    this.solidFrontBuffer =
+      this.solidShading.mode === 'solid'
+        ? new Float32Array(nextW * nextH * this.histogramStride)
+        : null;
     this.imageData = this.ctx.createImageData(nextW, nextH);
     this.denoisedImageData = null;
     this.displayImageData = null;
@@ -340,8 +409,17 @@ export class FlameRenderer {
     let subflameWeight = 0;
     let subflame: CompiledSubFlame | null = null;
     let hasFlatten = false;
+    let hasPreFlatten = false;
+    let preRotateXWeight = 0;
+    let preRotateYWeight = 0;
+    let preZTranslateWeight = 0;
+    let preZScaleWeight = 1;
+    let hasPreZScale = false;
     let postRotateXWeight = 0;
     let postRotateYWeight = 0;
+    let postZTranslateWeight = 0;
+    let postZScaleWeight = 1;
+    let hasPostZScale = false;
 
     for (let v = 0; v < VARIATION_DEFINITIONS.length; v++) {
       const def = VARIATION_DEFINITIONS[v];
@@ -357,12 +435,46 @@ export class FlameRenderer {
           }
           continue;
         }
+        if (def.id === 'pre_flatten') {
+          hasPreFlatten = true;
+          continue;
+        }
+        if (def.id === 'pre_rotate_x') {
+          preRotateXWeight = w;
+          continue;
+        }
+        if (def.id === 'pre_rotate_y') {
+          preRotateYWeight = w;
+          continue;
+        }
+        if (def.id === 'pre_ztranslate') {
+          preZTranslateWeight = w;
+          continue;
+        }
+        if (def.id === 'pre_zscale') {
+          preZScaleWeight = w;
+          hasPreZScale = true;
+          continue;
+        }
         if (def.id === 'post_rotate_x') {
           postRotateXWeight = w;
           continue;
         }
         if (def.id === 'post_rotate_y') {
           postRotateYWeight = w;
+          continue;
+        }
+        if (def.id === 'post_ztranslate') {
+          postZTranslateWeight = w;
+          continue;
+        }
+        if (def.id === 'post_zscale') {
+          postZScaleWeight = w;
+          hasPostZScale = true;
+          continue;
+        }
+        if (def.id === 'post_flatten') {
+          hasFlatten = true;
           continue;
         }
         if (def.id === 'flatten') {
@@ -400,8 +512,17 @@ export class FlameRenderer {
       variations: activeVariations,
       variationParams,
       hasFlatten,
+      hasPreFlatten,
+      preRotateXWeight,
+      preRotateYWeight,
+      preZTranslateWeight,
+      preZScaleWeight,
+      hasPreZScale,
       postRotateXWeight,
       postRotateYWeight,
+      postZTranslateWeight,
+      postZScaleWeight,
+      hasPostZScale,
       subflameWeight,
       subflame,
     };
@@ -433,6 +554,9 @@ export class FlameRenderer {
     if (this.histogramStride !== nextStride || this.histogram.length !== expectedLength) {
       this.histogramStride = nextStride;
       this.histogram = new Float32Array(expectedLength);
+      if (this.solidShading.mode === 'solid') {
+        this.solidFrontBuffer = new Float32Array(expectedLength);
+      }
     }
   }
 
@@ -513,9 +637,24 @@ export class FlameRenderer {
   public setPostProcess(settings: PostProcessSettings): void {
     this.postProcess = clonePostProcessSettings(settings);
     if (!this._isDenoised && !this.hasRawImageData) {
-      this.toneMapToRawImageData();
+      this.renderToCanvas();
+      return;
     }
     this.presentCurrentBuffer();
+  }
+
+  public setSolidShading(settings: SolidShadingSettings): void {
+    const prevMode = this.solidShading.mode;
+    this.solidShading = cloneSolidShadingSettings(settings);
+    if (this.solidShading.mode === 'solid') {
+      const expectedLength = this.width * this.height * this.histogramStride;
+      if (!this.solidFrontBuffer || this.solidFrontBuffer.length !== expectedLength) {
+        this.solidFrontBuffer = new Float32Array(expectedLength);
+      }
+    }
+    if (prevMode !== this.solidShading.mode || this.solidShading.mode === 'solid') {
+      this.renderToCanvas();
+    }
   }
 
   public get isPaused(): boolean {
@@ -686,6 +825,10 @@ export class FlameRenderer {
 
   public resetHistogram(): void {
     this.histogram.fill(0);
+    this.zBuffer.fill(Z_EMPTY);
+    if (this.solidFrontBuffer) {
+      this.solidFrontBuffer.fill(0);
+    }
     this.totalSamples = 0;
     this.plottedSamples = 0;
     this.passes = 0;
@@ -752,17 +895,47 @@ export class FlameRenderer {
     const st = this.pickSubTransform(sub);
     const ax = st.a * state.sx + st.b * state.sy + st.c;
     const ay = st.d * state.sx + st.e * state.sy + st.f;
-    const r2 = ax * ax + ay * ay;
+    let px3 = ax;
+    let py3 = ay;
+    let pz3 = state.sz;
+    if (st.hasPreFlatten) {
+      pz3 = 0;
+    }
+    if (st.preZTranslateWeight !== 0) {
+      pz3 += st.preZTranslateWeight;
+    }
+    if (st.hasPreZScale) {
+      pz3 *= st.preZScaleWeight;
+    }
+    if (st.preRotateXWeight !== 0) {
+      const angle = st.preRotateXWeight * Math.PI;
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+      const ry = py3 * cosA - pz3 * sinA;
+      const rz = py3 * sinA + pz3 * cosA;
+      py3 = ry;
+      pz3 = rz;
+    }
+    if (st.preRotateYWeight !== 0) {
+      const angle = st.preRotateYWeight * Math.PI;
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+      const rx = px3 * cosA + pz3 * sinA;
+      const rz = -px3 * sinA + pz3 * cosA;
+      px3 = rx;
+      pz3 = rz;
+    }
+    const r2 = px3 * px3 + py3 * py3;
     const varCtx = this.subVarCtx;
     const tmp = this.subTmpPoint;
     const rand = this.randFn;
 
-    varCtx.x = ax;
-    varCtx.y = ay;
-    varCtx.z = state.sz;
+    varCtx.x = px3;
+    varCtx.y = py3;
+    varCtx.z = pz3;
     varCtx.r2 = r2;
     varCtx.r = Math.sqrt(r2);
-    varCtx.theta = Math.atan2(ay, ax);
+    varCtx.theta = Math.atan2(py3, px3);
     varCtx.c = st.c;
     varCtx.f = st.f;
 
@@ -778,6 +951,13 @@ export class FlameRenderer {
       nx += entry.weight * tmp.x;
       ny += entry.weight * tmp.y;
       nz += entry.weight * tmp.z;
+    }
+
+    if (st.hasPostZScale) {
+      nz *= st.postZScaleWeight;
+    }
+    if (st.postZTranslateWeight !== 0) {
+      nz += st.postZTranslateWeight;
     }
 
     if (st.postRotateXWeight !== 0) {
@@ -877,13 +1057,43 @@ export class FlameRenderer {
         const finalTx = finals[fi];
         const fax = finalTx.a * fx + finalTx.b * fy + finalTx.c;
         const fay = finalTx.d * fx + finalTx.e * fy + finalTx.f;
-        const fr2 = fax * fax + fay * fay;
-        varCtx.x = fax;
-        varCtx.y = fay;
-        varCtx.z = fz;
+        let fpx3 = fax;
+        let fpy3 = fay;
+        let fpz3 = fz;
+        if (finalTx.hasPreFlatten) {
+          fpz3 = 0;
+        }
+        if (finalTx.preZTranslateWeight !== 0) {
+          fpz3 += finalTx.preZTranslateWeight;
+        }
+        if (finalTx.hasPreZScale) {
+          fpz3 *= finalTx.preZScaleWeight;
+        }
+        if (finalTx.preRotateXWeight !== 0) {
+          const angle = finalTx.preRotateXWeight * Math.PI;
+          const cosA = Math.cos(angle);
+          const sinA = Math.sin(angle);
+          const ry = fpy3 * cosA - fpz3 * sinA;
+          const rz = fpy3 * sinA + fpz3 * cosA;
+          fpy3 = ry;
+          fpz3 = rz;
+        }
+        if (finalTx.preRotateYWeight !== 0) {
+          const angle = finalTx.preRotateYWeight * Math.PI;
+          const cosA = Math.cos(angle);
+          const sinA = Math.sin(angle);
+          const rx = fpx3 * cosA + fpz3 * sinA;
+          const rz = -fpx3 * sinA + fpz3 * cosA;
+          fpx3 = rx;
+          fpz3 = rz;
+        }
+        const fr2 = fpx3 * fpx3 + fpy3 * fpy3;
+        varCtx.x = fpx3;
+        varCtx.y = fpy3;
+        varCtx.z = fpz3;
         varCtx.r2 = fr2;
         varCtx.r = Math.sqrt(fr2);
-        varCtx.theta = Math.atan2(fay, fax);
+        varCtx.theta = Math.atan2(fpy3, fpx3);
         varCtx.c = finalTx.c;
         varCtx.f = finalTx.f;
 
@@ -899,6 +1109,13 @@ export class FlameRenderer {
           outX += entry.weight * tmp.x;
           outY += entry.weight * tmp.y;
           outZ += entry.weight * tmp.z;
+        }
+
+        if (finalTx.hasPostZScale) {
+          outZ *= finalTx.postZScaleWeight;
+        }
+        if (finalTx.postZTranslateWeight !== 0) {
+          outZ += finalTx.postZTranslateWeight;
         }
 
         if (finalTx.postRotateXWeight !== 0) {
@@ -999,6 +1216,8 @@ export class FlameRenderer {
     const w = this.width;
     const h = this.height;
     const hist = this.histogram;
+    const zBuf = this.zBuffer;
+    const solidFront = this.solidShading.mode === 'solid' ? this.solidFrontBuffer : null;
     const useDirectRgb = this.histogramStride === 4;
     const parentLut = this.gradientLUT;
     const rgbScratch = this.rgbScratch;
@@ -1006,6 +1225,10 @@ export class FlameRenderer {
     const subOut = this.subOutPoint;
     const camX = this.camera.x;
     const camY = this.camera.y;
+    const camZ =
+      typeof this.camera.camZ === 'number' && Number.isFinite(this.camera.camZ)
+        ? this.camera.camZ
+        : 0;
     const scale = this.getScaleMinDim() * 0.5 * this.camera.zoom;
     const halfW = w * 0.5;
     const halfH = h * 0.5;
@@ -1013,18 +1236,36 @@ export class FlameRenderer {
     const sinR = Math.sin(this.camera.rotation);
     const camPitchRad = ((this.camera.camPitch ?? 0) * Math.PI) / 180;
     const camYawRad = ((this.camera.camYaw ?? 0) * Math.PI) / 180;
+    const camBankRad = ((this.camera.camBank ?? 0) * Math.PI) / 180;
     const camPerspective = Math.max(0, Math.min(1, this.camera.camPerspective ?? 0));
     const camDOF = Math.max(0, Math.min(1, this.camera.camDOF ?? 0));
     const camZFocus =
       typeof this.camera.camZFocus === 'number' && Number.isFinite(this.camera.camZFocus)
         ? this.camera.camZFocus
         : 0;
+    const dofShape: BokehShape = this.camera.camDOFShape ?? 'circle';
+    const dofSides =
+      typeof this.camera.camDOFSides === 'number' && Number.isFinite(this.camera.camDOFSides)
+        ? Math.max(3, Math.min(12, Math.round(this.camera.camDOFSides)))
+        : 6;
+    const dofExponent =
+      typeof this.camera.camDOFExponent === 'number' &&
+      Number.isFinite(this.camera.camDOFExponent)
+        ? Math.max(0.5, Math.min(4.0, this.camera.camDOFExponent))
+        : 2.0;
     const has3DCam =
-      camPitchRad !== 0 || camYawRad !== 0 || camPerspective > 0 || camDOF > 0;
+      camPitchRad !== 0 ||
+      camYawRad !== 0 ||
+      camBankRad !== 0 ||
+      camZ !== 0 ||
+      camPerspective > 0 ||
+      camDOF > 0;
     const cosYaw = Math.cos(camYawRad);
     const sinYaw = Math.sin(camYawRad);
     const cosPitch = Math.cos(camPitchRad);
     const sinPitch = Math.sin(camPitchRad);
+    const cosBank = Math.cos(camBankRad);
+    const sinBank = Math.sin(camBankRad);
     const tmp = this.tmpPoint;
     const varCtx = this.varCtx;
     const rand = this.randFn;
@@ -1055,14 +1296,44 @@ export class FlameRenderer {
       const t = this.pickTransform();
       const ax = t.a * x + t.b * y + t.c;
       const ay = t.d * x + t.e * y + t.f;
+      let px3 = ax;
+      let py3 = ay;
+      let pz3 = z;
+      if (t.hasPreFlatten) {
+        pz3 = 0;
+      }
+      if (t.preZTranslateWeight !== 0) {
+        pz3 += t.preZTranslateWeight;
+      }
+      if (t.hasPreZScale) {
+        pz3 *= t.preZScaleWeight;
+      }
+      if (t.preRotateXWeight !== 0) {
+        const angle = t.preRotateXWeight * Math.PI;
+        const cosA = Math.cos(angle);
+        const sinA = Math.sin(angle);
+        const ry = py3 * cosA - pz3 * sinA;
+        const rz = py3 * sinA + pz3 * cosA;
+        py3 = ry;
+        pz3 = rz;
+      }
+      if (t.preRotateYWeight !== 0) {
+        const angle = t.preRotateYWeight * Math.PI;
+        const cosA = Math.cos(angle);
+        const sinA = Math.sin(angle);
+        const rx = px3 * cosA + pz3 * sinA;
+        const rz = -px3 * sinA + pz3 * cosA;
+        px3 = rx;
+        pz3 = rz;
+      }
 
-      const r2 = ax * ax + ay * ay;
-      varCtx.x = ax;
-      varCtx.y = ay;
-      varCtx.z = z;
+      const r2 = px3 * px3 + py3 * py3;
+      varCtx.x = px3;
+      varCtx.y = py3;
+      varCtx.z = pz3;
       varCtx.r2 = r2;
       varCtx.r = Math.sqrt(r2);
-      varCtx.theta = Math.atan2(ay, ax);
+      varCtx.theta = Math.atan2(py3, px3);
       varCtx.c = t.c;
       varCtx.f = t.f;
 
@@ -1086,6 +1357,13 @@ export class FlameRenderer {
         nx += t.subflameWeight * subOut.x;
         ny += t.subflameWeight * subOut.y;
         nz += t.subflameWeight * subOut.z;
+      }
+
+      if (t.hasPostZScale) {
+        nz *= t.postZScaleWeight;
+      }
+      if (t.postZTranslateWeight !== 0) {
+        nz += t.postZTranslateWeight;
       }
 
       if (t.postRotateXWeight !== 0) {
@@ -1155,13 +1433,43 @@ export class FlameRenderer {
           const finalTx = finalList[fi];
           const fax = finalTx.a * fx + finalTx.b * fy + finalTx.c;
           const fay = finalTx.d * fx + finalTx.e * fy + finalTx.f;
-          const fr2 = fax * fax + fay * fay;
-          varCtx.x = fax;
-          varCtx.y = fay;
-          varCtx.z = fz;
+          let fpx3 = fax;
+          let fpy3 = fay;
+          let fpz3 = fz;
+          if (finalTx.hasPreFlatten) {
+            fpz3 = 0;
+          }
+          if (finalTx.preZTranslateWeight !== 0) {
+            fpz3 += finalTx.preZTranslateWeight;
+          }
+          if (finalTx.hasPreZScale) {
+            fpz3 *= finalTx.preZScaleWeight;
+          }
+          if (finalTx.preRotateXWeight !== 0) {
+            const angle = finalTx.preRotateXWeight * Math.PI;
+            const cosA = Math.cos(angle);
+            const sinA = Math.sin(angle);
+            const ry = fpy3 * cosA - fpz3 * sinA;
+            const rz = fpy3 * sinA + fpz3 * cosA;
+            fpy3 = ry;
+            fpz3 = rz;
+          }
+          if (finalTx.preRotateYWeight !== 0) {
+            const angle = finalTx.preRotateYWeight * Math.PI;
+            const cosA = Math.cos(angle);
+            const sinA = Math.sin(angle);
+            const rx = fpx3 * cosA + fpz3 * sinA;
+            const rz = -fpx3 * sinA + fpz3 * cosA;
+            fpx3 = rx;
+            fpz3 = rz;
+          }
+          const fr2 = fpx3 * fpx3 + fpy3 * fpy3;
+          varCtx.x = fpx3;
+          varCtx.y = fpy3;
+          varCtx.z = fpz3;
           varCtx.r2 = fr2;
           varCtx.r = Math.sqrt(fr2);
-          varCtx.theta = Math.atan2(fay, fax);
+          varCtx.theta = Math.atan2(fpy3, fpx3);
           varCtx.c = finalTx.c;
           varCtx.f = finalTx.f;
 
@@ -1185,6 +1493,13 @@ export class FlameRenderer {
             outX += finalTx.subflameWeight * subOut.x;
             outY += finalTx.subflameWeight * subOut.y;
             outZ += finalTx.subflameWeight * subOut.z;
+          }
+
+          if (finalTx.hasPostZScale) {
+            outZ *= finalTx.postZScaleWeight;
+          }
+          if (finalTx.postZTranslateWeight !== 0) {
+            outZ += finalTx.postZTranslateWeight;
           }
 
           if (finalTx.postRotateXWeight !== 0) {
@@ -1297,28 +1612,76 @@ export class FlameRenderer {
       const dy = fy - camY;
       let rx: number;
       let ry: number;
+      let depthZ = fz - camZ;
       if (has3DCam) {
-        const yx = dx * cosYaw + fz * sinYaw;
-        const yz = -dx * sinYaw + fz * cosYaw;
+        const yx = dx * cosYaw + depthZ * sinYaw;
+        const yz = -dx * sinYaw + depthZ * cosYaw;
         const py3 = dy * cosPitch - yz * sinPitch;
-        const pz3 = dy * sinPitch + yz * cosPitch;
+        depthZ = dy * sinPitch + yz * cosPitch;
 
         rx = yx * cosR - py3 * sinR;
         ry = yx * sinR + py3 * cosR;
 
+        if (camBankRad !== 0) {
+          const bx = rx * cosBank - ry * sinBank;
+          const by = rx * sinBank + ry * cosBank;
+          rx = bx;
+          ry = by;
+        }
+
         if (camPerspective > 0) {
-          const denom = Math.max(0.15, 1.0 - pz3 * camPerspective);
-          rx /= denom;
-          ry /= denom;
+          const denom = 1.0 - depthZ * camPerspective;
+          if (denom <= 0.05) {
+            plotted++;
+            if (plotted >= remaining) {
+              break;
+            }
+            continue;
+          }
+          const invDenom = 1.0 / denom;
+          rx *= invDenom;
+          ry *= invDenom;
         }
 
         if (camDOF > 0) {
-          const blurRadius = Math.abs(pz3 - camZFocus) * camDOF * 0.15;
+          const blurRadius = Math.abs(depthZ - camZFocus) * camDOF * 0.15;
           if (blurRadius > 0) {
             const dofAngle = TWO_PI * this.nextRandom();
-            const dofRad = Math.sqrt(this.nextRandom()) * blurRadius;
-            rx += dofRad * Math.cos(dofAngle);
-            ry += dofRad * Math.sin(dofAngle);
+            const u = this.nextRandom();
+            const radial = dofExponent === 2 ? Math.sqrt(u) : Math.pow(u, 1 / dofExponent);
+            if (dofShape === 'polygon') {
+              const sector = TWO_PI / dofSides;
+              const halfSector = sector * 0.5;
+              const local = (((dofAngle % sector) + sector) % sector) - halfSector;
+              const polyEdge = Math.cos(halfSector) / Math.max(0.15, Math.cos(local));
+              const dofRad = radial * blurRadius * polyEdge;
+              rx += dofRad * Math.cos(dofAngle);
+              ry += dofRad * Math.sin(dofAngle);
+            } else if (dofShape === 'ring') {
+              const dofRad = blurRadius * (0.72 + 0.28 * radial);
+              rx += dofRad * Math.cos(dofAngle);
+              ry += dofRad * Math.sin(dofAngle);
+            } else if (dofShape === 'star') {
+              const lobe = 0.58 + 0.42 * Math.cos(dofSides * dofAngle);
+              const dofRad = radial * blurRadius * lobe;
+              rx += dofRad * Math.cos(dofAngle);
+              ry += dofRad * Math.sin(dofAngle);
+            } else if (dofShape === 'heart') {
+              const st = Math.sin(dofAngle);
+              const hx = st * st * st;
+              const hy =
+                (13 * Math.cos(dofAngle) -
+                  5 * Math.cos(2 * dofAngle) -
+                  2 * Math.cos(3 * dofAngle) -
+                  Math.cos(4 * dofAngle)) *
+                0.0625;
+              rx += hx * radial * blurRadius;
+              ry += hy * radial * blurRadius;
+            } else {
+              const dofRad = radial * blurRadius;
+              rx += dofRad * Math.cos(dofAngle);
+              ry += dofRad * Math.sin(dofAngle);
+            }
           }
         }
       } else {
@@ -1330,16 +1693,46 @@ export class FlameRenderer {
       const py = Math.floor(halfH - ry * scale);
 
       if (px >= 0 && px < w && py >= 0 && py < h) {
+        const pixelIndex = py * w + px;
+        const prevZ = zBuf[pixelIndex];
+        if (depthZ > prevZ) {
+          zBuf[pixelIndex] = depthZ;
+        }
+
         if (useDirectRgb) {
-          const pixelOffset = (py * w + px) * 4;
+          const pixelOffset = pixelIndex * 4;
           hist[pixelOffset] += sampleR;
           hist[pixelOffset + 1] += sampleG;
           hist[pixelOffset + 2] += sampleB;
           hist[pixelOffset + 3] += 1;
+
+          if (solidFront !== null) {
+            if (prevZ <= Z_EMPTY_THRESHOLD || depthZ - prevZ > 0.025) {
+              solidFront[pixelOffset] = sampleR;
+              solidFront[pixelOffset + 1] = sampleG;
+              solidFront[pixelOffset + 2] = sampleB;
+              solidFront[pixelOffset + 3] = 1;
+            } else if (prevZ - depthZ <= 0.025) {
+              solidFront[pixelOffset] += sampleR;
+              solidFront[pixelOffset + 1] += sampleG;
+              solidFront[pixelOffset + 2] += sampleB;
+              solidFront[pixelOffset + 3] += 1;
+            }
+          }
         } else {
-          const pixelOffset = (py * w + px) * 2;
+          const pixelOffset = pixelIndex * 2;
           hist[pixelOffset] += sampleColor;
           hist[pixelOffset + 1] += 1;
+
+          if (solidFront !== null) {
+            if (prevZ <= Z_EMPTY_THRESHOLD || depthZ - prevZ > 0.025) {
+              solidFront[pixelOffset] = sampleColor;
+              solidFront[pixelOffset + 1] = 1;
+            } else if (prevZ - depthZ <= 0.025) {
+              solidFront[pixelOffset] += sampleColor;
+              solidFront[pixelOffset + 1] += 1;
+            }
+          }
         }
       }
 
@@ -1480,14 +1873,313 @@ export class FlameRenderer {
     }
   }
 
+  private toneMapDepthBuffer(targetImageData: ImageData, forceOpaqueBlack = false): void {
+    const w = this.width;
+    const h = this.height;
+    const pixelCount = w * h;
+    const zBuf = this.zBuffer;
+    const data = targetImageData.data;
+    const transparent = !forceOpaqueBlack && this.transparentBackground;
+
+    let zMin = Infinity;
+    let zMax = -Infinity;
+    for (let i = 0; i < pixelCount; i++) {
+      const z = zBuf[i];
+      if (z > Z_EMPTY_THRESHOLD) {
+        if (z < zMin) zMin = z;
+        if (z > zMax) zMax = z;
+      }
+    }
+
+    const zSpan = zMax > zMin ? zMax - zMin : 1;
+    const invSpan = 1 / zSpan;
+
+    for (let i = 0; i < pixelCount; i++) {
+      const idx = i * 4;
+      const z = zBuf[i];
+      if (z <= Z_EMPTY_THRESHOLD) {
+        if (transparent) {
+          data[idx] = 0;
+          data[idx + 1] = 0;
+          data[idx + 2] = 0;
+          data[idx + 3] = 0;
+        } else {
+          data[idx] = 0;
+          data[idx + 1] = 0;
+          data[idx + 2] = 0;
+          data[idx + 3] = 255;
+        }
+        continue;
+      }
+      const norm = zMax > zMin ? Math.max(0, Math.min(1, (z - zMin) * invSpan)) : 0.75;
+      const val = Math.round(norm * 255);
+      data[idx] = val;
+      data[idx + 1] = val;
+      data[idx + 2] = val;
+      data[idx + 3] = 255;
+    }
+  }
+
+  private toneMapSolid(targetImageData: ImageData): void {
+    const w = this.width;
+    const h = this.height;
+    const pixelCount = w * h;
+    const hist = this.histogram;
+    const front = this.solidFrontBuffer;
+    const zBuf = this.zBuffer;
+    const isRgbHist = hist.length >= pixelCount * 4;
+    const useFront = front !== null && front.length === hist.length;
+    const lut = this.gradientLUT;
+    const data = targetImageData.data;
+    const transparent = this.transparentBackground;
+
+    const gamma = Math.max(0.2, this.toneMapping.gamma);
+    const invGamma = 1 / gamma;
+    const brightness = Math.max(0.05, this.toneMapping.brightness);
+    const vibrancy = Math.max(0, Math.min(1, this.toneMapping.vibrancy));
+    const oneMinusVib = 1 - vibrancy;
+
+    const minDim = this.getScaleMinDim();
+    const baseScale = minDim * 0.5 * 0.7;
+    const currentScale = Math.max(1e-6, minDim * 0.5 * this.camera.zoom);
+    const densityScale = Math.max(0.05, Math.min(4.0, (baseScale / currentScale) ** 2));
+    const avgSamplesPerPixel = Math.max(
+      0.18,
+      (this.plottedSamples / Math.max(1, pixelCount)) * densityScale
+    );
+    const normFactor = 1 / avgSamplesPerPixel;
+    const logRangeScale = 0.38;
+
+    let zMin = Infinity;
+    let zMax = -Infinity;
+    for (let i = 0; i < pixelCount; i++) {
+      const z = zBuf[i];
+      if (z > Z_EMPTY_THRESHOLD) {
+        if (z < zMin) zMin = z;
+        if (z > zMax) zMax = z;
+      }
+    }
+    const zSpan = zMax > zMin ? Math.max(0.05, zMax - zMin) : 1;
+    const invZSpan = 1 / zSpan;
+    const depthTol = Math.max(0.02, zSpan * 0.12);
+    const invDepthTolSq = 1 / (depthTol * depthTol);
+    const normalGain = currentScale * 0.75;
+
+    const s = this.solidShading;
+    const azRad = (s.lightAzimuth * Math.PI) / 180;
+    const elRad = (s.lightElevation * Math.PI) / 180;
+    const lx = Math.cos(elRad) * Math.sin(azRad);
+    const ly = Math.sin(elRad);
+    const lz = Math.cos(elRad) * Math.cos(azRad);
+    const hxRaw = lx;
+    const hyRaw = ly;
+    const hzRaw = lz + 1;
+    const hLen = Math.max(1e-6, Math.hypot(hxRaw, hyRaw, hzRaw));
+    const hx = hxRaw / hLen;
+    const hy = hyRaw / hLen;
+    const hz = hzRaw / hLen;
+
+    const aoRadius = Math.max(2, Math.min(6, Math.round(minDim * 0.005)));
+    const aoMaxDelta = zSpan * 0.35;
+    const aoDirsX = [-1, 1, 0, 0, -1, 1, -1, 1];
+    const aoDirsY = [0, 0, -1, 1, -1, -1, 1, 1];
+
+    const bgNormR = BG_R * INV_255;
+    const bgNormG = BG_G * INV_255;
+    const bgNormB = BG_B * INV_255;
+
+    for (let y = 0; y < h; y++) {
+      const rowOffset = y * w;
+      for (let x = 0; x < w; x++) {
+        const i = rowOffset + x;
+        const idx = i * 4;
+        const z0 = zBuf[i];
+        const histIdx = isRgbHist ? idx : i * 2;
+        const histCount = isRgbHist ? hist[histIdx + 3] : hist[histIdx + 1];
+
+        if (histCount <= 0 || z0 <= Z_EMPTY_THRESHOLD) {
+          if (transparent) {
+            data[idx] = 0;
+            data[idx + 1] = 0;
+            data[idx + 2] = 0;
+            data[idx + 3] = 0;
+          } else {
+            data[idx] = BG_R;
+            data[idx + 1] = BG_G;
+            data[idx + 2] = BG_B;
+            data[idx + 3] = 255;
+          }
+          continue;
+        }
+
+        // Front-surface albedo lookup (with fallback to full histogram if mode toggled mid-render)
+        let avgR: number;
+        let avgG: number;
+        let avgB: number;
+
+        const frontCount = useFront ? (isRgbHist ? front[histIdx + 3] : front[histIdx + 1]) : 0;
+        const srcBuf = frontCount > 0 ? front! : hist;
+        const srcCount = frontCount > 0 ? frontCount : histCount;
+
+        if (isRgbHist) {
+          const invCount = 1 / srcCount;
+          avgR = Math.max(0, Math.min(1, srcBuf[histIdx] * invCount));
+          avgG = Math.max(0, Math.min(1, srcBuf[histIdx + 1] * invCount));
+          avgB = Math.max(0, Math.min(1, srcBuf[histIdx + 2] * invCount));
+        } else {
+          const avgColor = Math.max(0, Math.min(1, srcBuf[histIdx] / srcCount));
+          const lutPos = avgColor * 255;
+          const lutIdx = lutPos >= 255 ? 254 : Math.floor(lutPos);
+          const frac = lutPos - lutIdx;
+          const base0 = lutIdx * 3;
+          const base1 = base0 + 3;
+          avgR = (lut[base0] + (lut[base1] - lut[base0]) * frac) * INV_255;
+          avgG = (lut[base0 + 1] + (lut[base1 + 1] - lut[base0 + 1]) * frac) * INV_255;
+          avgB = (lut[base0 + 2] + (lut[base1 + 2] - lut[base0 + 2]) * frac) * INV_255;
+        }
+
+        const baseR = vibrancy * avgR + oneMinusVib * Math.pow(avgR, invGamma);
+        const baseG = vibrancy * avgG + oneMinusVib * Math.pow(avgG, invGamma);
+        const baseB = vibrancy * avgB + oneMinusVib * Math.pow(avgB, invGamma);
+
+        // Bilateral-weighted 5x5 local Z gradient for smooth surface normal
+        let sumDx = 0;
+        let sumDy = 0;
+        let sumWx = 0;
+        let sumWy = 0;
+        const yMin = y - 2 < 0 ? 0 : y - 2;
+        const yMax = y + 2 >= h ? h - 1 : y + 2;
+        const xMin = x - 2 < 0 ? 0 : x - 2;
+        const xMax = x + 2 >= w ? w - 1 : x + 2;
+
+        for (let ny = yMin; ny <= yMax; ny++) {
+          const dy = ny - y;
+          const nRow = ny * w;
+          for (let nx = xMin; nx <= xMax; nx++) {
+            const dx = nx - x;
+            if (dx === 0 && dy === 0) continue;
+            const nz = zBuf[nRow + nx];
+            if (nz <= Z_EMPTY_THRESHOLD) continue;
+            const dz = nz - z0;
+            const distSq = dx * dx + dy * dy;
+            const wgt = Math.exp(-distSq * 0.35 - dz * dz * invDepthTolSq);
+            if (dx !== 0) {
+              const wx = wgt / Math.abs(dx);
+              sumDx += (dz / dx) * wx;
+              sumWx += wx;
+            }
+            if (dy !== 0) {
+              const wy = wgt / Math.abs(dy);
+              // Screen y grows downward while world y grows upward
+              sumDy += (-dz / dy) * wy;
+              sumWy += wy;
+            }
+          }
+        }
+
+        const dzdx = sumWx > 1e-5 ? (sumDx / sumWx) * normalGain : 0;
+        const dzdy = sumWy > 1e-5 ? (sumDy / sumWy) * normalGain : 0;
+        const nLen = Math.hypot(dzdx, dzdy, 1);
+        const nx = -dzdx / nLen;
+        const ny = -dzdy / nLen;
+        const nz = 1 / nLen;
+
+        // Screen-space ambient occlusion from Z-buffer
+        let ao = 1;
+        if (s.aoStrength > 0) {
+          let occ = 0;
+          let samples = 0;
+          for (let d = 0; d < 8; d++) {
+            const sx = x + aoDirsX[d] * aoRadius;
+            const sy = y + aoDirsY[d] * aoRadius;
+            if (sx >= 0 && sx < w && sy >= 0 && sy < h) {
+              const sz = zBuf[sy * w + sx];
+              if (sz > Z_EMPTY_THRESHOLD) {
+                samples++;
+                const diff = sz - z0;
+                if (diff > 0.002 && diff < aoMaxDelta) {
+                  occ += Math.min(1, diff / (aoMaxDelta * 0.45));
+                }
+              }
+            }
+          }
+          if (samples > 0) {
+            ao = 1 - s.aoStrength * Math.min(1, occ / samples);
+          }
+        }
+
+        const ndotl = Math.max(0, nx * lx + ny * ly + nz * lz);
+        const ndoth = Math.max(0, nx * hx + ny * hy + nz * hz);
+        const spec = s.specular > 0 ? Math.pow(ndoth, s.shininess) * s.specular : 0;
+        const rim = Math.pow(Math.max(0, 1 - nz), 2.5) * 0.22;
+
+        const diffTerm = s.ambient * ao + s.diffuse * ndotl * (0.45 + 0.55 * ao);
+        const specTerm = spec * (0.35 + 0.65 * ao);
+
+        let rLit = baseR * diffTerm + specTerm + baseR * rim;
+        let gLit = baseG * diffTerm + specTerm + baseG * rim;
+        let bLit = baseB * diffTerm + specTerm + baseB * rim;
+
+        if (s.depthFog > 0 && zMax > zMin) {
+          const fogT = Math.max(0, Math.min(1, (zMax - z0) * invZSpan)) * s.depthFog;
+          rLit = rLit * (1 - fogT) + bgNormR * fogT;
+          gLit = gLit * (1 - fogT) + bgNormG * fogT;
+          bLit = bLit * (1 - fogT) + bgNormB * fogT;
+        }
+
+        // Solid coverage alpha from log-density (boosted slightly so surfaces solidify fast)
+        const normAlpha = histCount * normFactor;
+        const logDensity = Math.log10(1 + normAlpha * brightness * 1.65) * logRangeScale;
+        const alpha = logDensity > 1 ? 1 : logDensity;
+        const alphaGamma = Math.pow(alpha, invGamma);
+
+        if (transparent) {
+          const rVal = Math.min(1, Math.max(0, rLit)) * 255;
+          const gVal = Math.min(1, Math.max(0, gLit)) * 255;
+          const bVal = Math.min(1, Math.max(0, bLit)) * 255;
+          const aVal = alphaGamma * 255;
+          data[idx] = rVal > 255 ? 255 : rVal < 0 ? 0 : rVal;
+          data[idx + 1] = gVal > 255 ? 255 : gVal < 0 ? 0 : gVal;
+          data[idx + 2] = bVal > 255 ? 255 : bVal < 0 ? 0 : bVal;
+          data[idx + 3] = aVal > 255 ? 255 : aVal < 0 ? 0 : aVal;
+        } else {
+          const rOut = Math.min(1, Math.max(0, rLit)) * alphaGamma;
+          const gOut = Math.min(1, Math.max(0, gLit)) * alphaGamma;
+          const bOut = Math.min(1, Math.max(0, bLit)) * alphaGamma;
+          const rVal = BG_R + rOut * (255 - BG_R);
+          const gVal = BG_G + gOut * (255 - BG_G);
+          const bVal = BG_B + bOut * (255 - BG_B);
+          data[idx] = rVal > 255 ? 255 : rVal < 0 ? 0 : rVal;
+          data[idx + 1] = gVal > 255 ? 255 : gVal < 0 ? 0 : gVal;
+          data[idx + 2] = bVal > 255 ? 255 : bVal < 0 ? 0 : bVal;
+          data[idx + 3] = 255;
+        }
+      }
+    }
+  }
+
+  public exportZBufferImageData(): ImageData {
+    const zImage = this.ctx.createImageData(this.width, this.height);
+    this.toneMapDepthBuffer(zImage, true);
+    return zImage;
+  }
+
   private toneMapToRawImageData(): void {
-    this.toneMapHistogram(this.histogram, this.imageData);
+    if (this.solidShading.mode === 'depth') {
+      this.toneMapDepthBuffer(this.imageData, false);
+    } else if (this.solidShading.mode === 'solid') {
+      this.toneMapSolid(this.imageData);
+    } else {
+      this.toneMapHistogram(this.histogram, this.imageData);
+    }
     this.hasRawImageData = true;
   }
 
   public renderToCanvas(): void {
     const wasDenoised = this._isDenoised;
+    const isFlameMode = this.solidShading.mode === 'flame';
     const shouldDenoise =
+      isFlameMode &&
       this.plottedSamples > 0 &&
       ((this.isTargetReached() && this._denoiseEnabled) ||
         (this._isPaused && this._isDenoised));

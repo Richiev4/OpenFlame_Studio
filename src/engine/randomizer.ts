@@ -6,7 +6,11 @@ import type {
   VariationId,
   VariationParams,
 } from '../types/flame';
-import { FlameRenderer } from './FlameRenderer';
+import {
+  cloneSolidShadingSettings,
+  DEFAULT_SOLID_SHADING_SETTINGS,
+  FlameRenderer,
+} from './FlameRenderer';
 import {
   buildGradientLUT,
   cloneGradientStops,
@@ -14,11 +18,13 @@ import {
   GRADIENT_PRESETS,
   reverseGradientStops,
 } from './gradient';
+import { clonePostProcessSettings } from './postProcess';
 import {
   cloneVariationParams,
   createDefaultVariationParams,
   createIdentityAffine,
   createZeroVariationWeights,
+  isParameterizedVariation,
   VARIATION_MAP,
   type VariationContext,
 } from './variations';
@@ -42,6 +48,8 @@ type FlameArchetype =
   | 'spiral-vortex'
   | 'kleinian-lattice'
   | 'glynnia-bloom'
+  | 'hyperbolic-tiling'
+  | 'wedge-petal'
   | 'classic-ifs';
 
 const ARCHETYPES: readonly FlameArchetype[] = [
@@ -51,6 +59,8 @@ const ARCHETYPES: readonly FlameArchetype[] = [
   'spiral-vortex',
   'kleinian-lattice',
   'glynnia-bloom',
+  'hyperbolic-tiling',
+  'wedge-petal',
   'classic-ifs',
 ];
 
@@ -80,6 +90,8 @@ const ARCHETYPE_NOUNS: Record<FlameArchetype, readonly string[]> = {
   'spiral-vortex': ['Vortex', 'Spiral', 'Eddy', 'Swirl'],
   'kleinian-lattice': ['Lattice', 'Prism', 'Vault', 'Mosaic'],
   'glynnia-bloom': ['Petal', 'Corona', 'Veil', 'Plume'],
+  'hyperbolic-tiling': ['Poincare', 'Tessera', 'Escher', 'Elliptic'],
+  'wedge-petal': ['Wedge', 'Whorl', 'Blossom', 'Flux'],
   'classic-ifs': ['Attractor', 'Weave', 'Spire', 'Fold'],
 };
 
@@ -102,6 +114,8 @@ const SAFE_CLASSIC_VARIATIONS: readonly VariationId[] = [
   'scry',
   'bent',
   'popcorn',
+  'elliptic',
+  'boarders',
 ];
 
 const ALL_RANDOM_VARIATIONS: readonly VariationId[] = [
@@ -149,6 +163,21 @@ const ALL_RANDOM_VARIATIONS: readonly VariationId[] = [
   'rings2',
   'perspective',
   'bwraps',
+  'hypertile1',
+  'hypertile2',
+  'elliptic',
+  'crop',
+  'lazysusan',
+  'boarders',
+  'wedge',
+  'wedge_julia',
+  'whorl',
+  'auger',
+  'flower',
+  'escher',
+  'secant',
+  'arch',
+  'flux',
 ];
 
 const FINAL_TRANSFORM_VARIATIONS: readonly VariationId[] = [
@@ -187,6 +216,46 @@ const FINAL_TRANSFORM_VARIATIONS: readonly VariationId[] = [
   'rings2',
   'perspective',
   'bwraps',
+  'hypertile1',
+  'hypertile2',
+  'elliptic',
+  'crop',
+  'lazysusan',
+  'boarders',
+  'wedge',
+  'wedge_julia',
+  'whorl',
+  'auger',
+  'flower',
+  'escher',
+  'flux',
+];
+
+const FINAL_TRANSFORM_3D_VARIATIONS: readonly VariationId[] = [
+  'hemisphere',
+  'spherical3d',
+  'curl3d',
+  'bubble3d',
+  'torus3d',
+  'julian3d',
+  'juliascope3d',
+  'julia3dz',
+  'waves2_3d',
+  'splits3d',
+  'zcone',
+  'zblur',
+  'swirl',
+  'curl',
+  'escher',
+  'whorl',
+  'elliptic',
+  'spherical',
+  'eyefish',
+  'bubble',
+  'julian',
+  'juliascope',
+  'bwraps',
+  'flux',
 ];
 
 const GENTLE_BLEND_VARIATIONS: ReadonlySet<VariationId> = new Set([
@@ -200,6 +269,11 @@ const GENTLE_BLEND_VARIATIONS: ReadonlySet<VariationId> = new Set([
   'twintrian',
   'square',
   'blade',
+  'secant',
+  'arch',
+  'crop',
+  'zblur',
+  'zcone',
 ]);
 
 function randRange(min: number, max: number): number {
@@ -241,15 +315,33 @@ function createRandomAffine(
   };
 }
 
-function createRandomVariationParams(): VariationParams {
+function pickHyperbolicPair(): { p: number; q: number } {
+  const p = randInt(3, 5);
+  const minQ = p === 3 ? 7 : 5;
+  const q = randInt(minQ, 8);
+  return { p, q };
+}
+
+export function createRandomVariationParams(): VariationParams {
   const power = pickOne([2, 3, 4, 5, 6, -3, -4, -5]);
   const dist = round3(randRange(0.7, 1.35) * (Math.random() < 0.25 ? -1 : 1));
+  const wedgeJuliaPower = pickOne([3, 4, 5, 6, -3, -4]);
+  const hyper1 = pickHyperbolicPair();
+  const hyper2 = pickHyperbolicPair();
+  const cropSpanX = round3(randRange(0.65, 1.35));
+  const cropSpanY = round3(randRange(0.65, 1.35));
+
   return createDefaultVariationParams({
     julian: { power, dist },
     juliascope: { power, dist },
     curl: {
       c1: round3(randRange(-0.55, 0.55)),
       c2: round3(randRange(-0.24, 0.24)),
+    },
+    curl3d: {
+      c1: round3(randRange(-0.32, 0.32)),
+      c2: round3(randRange(-0.22, 0.22)),
+      c3: round3(randRange(-0.22, 0.22)),
     },
     waves2: {
       freqx: round3(randRange(1.5, 4.2)),
@@ -302,6 +394,119 @@ function createRandomVariationParams(): VariationParams {
       space: round3(randRange(-0.35, 0.45)),
       gain: round3(randRange(1.2, 3.0)),
     },
+    hypertile1: hyper1,
+    hypertile2: hyper2,
+    crop: {
+      left: -cropSpanX,
+      top: -cropSpanY,
+      right: cropSpanX,
+      bottom: cropSpanY,
+      scatter_area: round3(randRange(0.0, 0.16)),
+      zero: 0,
+    },
+    lazysusan: {
+      space: round3(randRange(-0.25, 0.35)),
+      twist: round3(randRange(-1.8, 1.8)),
+      spin: round3(randRange(-1.5, 1.5)),
+      x: round3(randRange(-0.35, 0.35)),
+      y: round3(randRange(-0.35, 0.35)),
+    },
+    wedge: {
+      angle: round3(randRange(0.25, 1.35)),
+      hole: round3(randRange(-0.18, 0.32)),
+      count: randInt(3, 7),
+      swirl: round3(randRange(-0.75, 0.75)),
+    },
+    wedge_julia: {
+      angle: round3(randRange(0.25, 1.2)),
+      hole: round3(randRange(-0.12, 0.28)),
+      count: randInt(3, 6),
+      swirl: round3(randRange(-0.6, 0.6)),
+      power: wedgeJuliaPower,
+      dist: round3(randRange(0.85, 1.35)),
+    },
+    whorl: {
+      inside: round3(randRange(0.2, 1.15) * (Math.random() < 0.5 ? 1 : -1)),
+      outside: round3(randRange(0.2, 1.15) * (Math.random() < 0.5 ? 1 : -1)),
+    },
+    auger: {
+      sym: round3(randRange(-0.75, 0.75)),
+      weight: round3(randRange(0.25, 0.72)),
+      freq: round3(randRange(2.5, 6.8)),
+      scale: round3(randRange(0.12, 0.38)),
+    },
+    flower: {
+      petals: randInt(4, 8),
+      holes: round3(randRange(0.05, 0.42)),
+    },
+    escher: {
+      beta: round3(randRange(-1.05, 1.05)),
+    },
+    flux: {
+      spread: round3(randRange(0.2, 1.15)),
+    },
+    torus3d: {
+      majorRadius: round3(randRange(0.85, 1.5)),
+      minorRadius: round3(randRange(0.28, 0.58)),
+    },
+    julian3d: {
+      power: pickOne([3, 4, 5, 6, -3, -4]),
+      dist: round3(randRange(0.85, 1.3)),
+      zpower: round3(randRange(0.7, 1.4)),
+    },
+    juliascope3d: {
+      power: pickOne([3, 4, 5, 6, -3, -4]),
+      dist: round3(randRange(0.85, 1.3)),
+      zpower: round3(randRange(0.7, 1.4)),
+    },
+    julia3dz: {
+      power: pickOne([2, 3, 4, 5, -2, -3]),
+    },
+    mandelbulb: {
+      power: randInt(4, 8),
+      iterations: randInt(1, 2),
+    },
+    menger_sponge: {
+      scale: round3(randRange(0.85, 1.15)),
+    },
+    sierpinski3d: {
+      scale: round3(randRange(0.85, 1.15)),
+    },
+    supershape3d: {
+      m: randInt(4, 9),
+      n1: round3(randRange(0.4, 1.6)),
+      n2: round3(randRange(1.0, 2.4)),
+      n3: round3(randRange(1.0, 2.4)),
+      radius: round3(randRange(0.75, 1.2)),
+    },
+    helix3d: {
+      radius: round3(randRange(0.55, 1.1)),
+      turns: round3(randRange(1.5, 4.0)),
+      pitch: round3(randRange(0.4, 1.05)),
+    },
+    mobius_strip: {
+      radius: round3(randRange(0.8, 1.25)),
+      width: round3(randRange(0.3, 0.6)),
+      twist: randInt(1, 3),
+    },
+    primitives3d: {
+      shape: randInt(0, 3),
+      size: round3(randRange(0.45, 0.9)),
+      hollow: round3(randRange(0.65, 0.95)),
+    },
+    waves2_3d: {
+      freqx: round3(randRange(1.8, 3.8)),
+      freqy: round3(randRange(1.8, 3.8)),
+      freqz: round3(randRange(1.8, 3.8)),
+      scalex: round3(randRange(0.12, 0.3)),
+      scaley: round3(randRange(0.12, 0.3)),
+      scalez: round3(randRange(0.12, 0.3)),
+    },
+    splits3d: {
+      x: round3(randRange(-0.42, 0.42)),
+      y: round3(randRange(-0.42, 0.42)),
+      z: round3(randRange(-0.42, 0.42)),
+    },
   });
 }
 
@@ -315,10 +520,16 @@ function buildWeights(entries: Partial<Record<VariationId, number>>) {
   return weights;
 }
 
-export function createRandomFinalTransform(uid: string, fxIndex = 1): Transform {
-  const variation = pickOne(FINAL_TRANSFORM_VARIATIONS);
+export function createRandomFinalTransform(
+  uid: string,
+  fxIndex = 1,
+  is3D = false
+): Transform {
+  const variation = pickOne(
+    is3D ? FINAL_TRANSFORM_3D_VARIATIONS : FINAL_TRANSFORM_VARIATIONS
+  );
   const primaryWeight = round3(
-    GENTLE_BLEND_VARIATIONS.has(variation) ? randRange(0.35, 0.65) : randRange(0.65, 1.05)
+    GENTLE_BLEND_VARIATIONS.has(variation) ? randRange(0.28, 0.55) : randRange(0.62, 1.02)
   );
   const linearBlend =
     GENTLE_BLEND_VARIATIONS.has(variation) || Math.random() < 0.45
@@ -331,6 +542,11 @@ export function createRandomFinalTransform(uid: string, fxIndex = 1): Transform 
   if (linearBlend > 0) {
     weightEntries.linear = linearBlend;
   }
+  if (is3D && Math.random() < 0.45) {
+    weightEntries[Math.random() < 0.5 ? 'post_rotate_x' : 'post_rotate_y'] = round3(
+      randRange(0.06, 0.2) * (Math.random() < 0.5 ? 1 : -1)
+    );
+  }
 
   return {
     id: `${uid}-fx-${fxIndex}`,
@@ -341,7 +557,7 @@ export function createRandomFinalTransform(uid: string, fxIndex = 1): Transform 
     variationWeights: buildWeights(weightEntries),
     variationParams: createRandomVariationParams(),
     postTransform: createRandomAffine(0.76, 1.06, 0.16, true),
-    postTransformEnabled: true,
+    postTransformEnabled: !is3D || Math.random() < 0.5,
     enabled: true,
   };
 }
@@ -373,7 +589,7 @@ export function injectRandomVariation(transforms: readonly Transform[]): Transfo
       [extraVar]: round3(Math.max(t.variationWeights[extraVar] ?? 0, blendWeight)),
     };
     const nextParams = cloneVariationParams(t.variationParams);
-    if (extraVar in nextParams) {
+    if (isParameterizedVariation(extraVar)) {
       const key = extraVar as keyof VariationParams;
       (nextParams as Record<keyof VariationParams, VariationParams[keyof VariationParams]>)[key] =
         randomParams[key];
@@ -559,6 +775,65 @@ function createArchetypeTransforms(
         if (i === 1 && Math.random() < 0.45) {
           postTransformEnabled = true;
           postTransform = createRandomAffine(0.72, 0.95, 0.16, false);
+        }
+        break;
+      }
+
+      case 'hyperbolic-tiling': {
+        affine = createRandomAffine(0.55, 0.88, 0.32, false);
+        weight = round3(randRange(0.45, 1.25));
+        const hyperKey = pickOne<VariationId>(['hypertile1', 'hypertile2', 'elliptic', 'escher']);
+        const accentKey = pickOne<VariationId>([
+          'boarders',
+          'splits',
+          'bwraps',
+          'mobius',
+          'spherical',
+        ]);
+        if (i === 0) {
+          variationWeights = buildWeights({
+            [hyperKey]: round3(randRange(0.75, 1.05)),
+            linear: Math.random() < 0.35 ? round3(randRange(0.06, 0.16)) : 0,
+          });
+        } else {
+          variationWeights = buildWeights({
+            [accentKey]: round3(randRange(0.52, 0.9)),
+            [hyperKey]: round3(randRange(0.14, 0.4)),
+          });
+        }
+        break;
+      }
+
+      case 'wedge-petal': {
+        affine = createRandomAffine(0.48, 0.84, 0.42);
+        weight = round3(randRange(0.4, 1.3));
+        const primaryKey = pickOne<VariationId>([
+          'wedge',
+          'wedge_julia',
+          'flower',
+          'whorl',
+          'auger',
+          'lazysusan',
+          'flux',
+        ]);
+        const companionKey = pickOne<VariationId>([
+          'curl',
+          'elliptic',
+          'eyefish',
+          'swirl',
+          'bubble',
+          'escher',
+        ]);
+        if (i === 0) {
+          variationWeights = buildWeights({
+            [primaryKey]: round3(randRange(0.72, 1.04)),
+            linear: Math.random() < 0.3 ? round3(randRange(0.06, 0.18)) : 0,
+          });
+        } else {
+          variationWeights = buildWeights({
+            [companionKey]: round3(randRange(0.48, 0.86)),
+            [primaryKey]: round3(randRange(0.16, 0.42)),
+          });
         }
         break;
       }
@@ -931,9 +1206,14 @@ export function renderFlamePreview(
     ...preset.camera,
     camPitch: preset.camera.camPitch ?? preset.camPitch ?? 0,
     camYaw: preset.camera.camYaw ?? preset.camYaw ?? 0,
+    camBank: preset.camera.camBank ?? preset.camBank ?? 0,
+    camZ: preset.camera.camZ ?? preset.camZ ?? 0,
     camPerspective: preset.camera.camPerspective ?? preset.camPerspective ?? 0,
     camDOF: preset.camera.camDOF ?? preset.camDOF ?? 0,
     camZFocus: preset.camera.camZFocus ?? preset.camZFocus ?? 0,
+    camDOFShape: preset.camera.camDOFShape ?? preset.camDOFShape ?? 'circle',
+    camDOFSides: preset.camera.camDOFSides ?? preset.camDOFSides ?? 6,
+    camDOFExponent: preset.camera.camDOFExponent ?? preset.camDOFExponent ?? 2,
   };
   renderer.setTransforms(preset.transforms);
   renderer.setFinalTransforms(preset.finalTransforms);
@@ -943,6 +1223,12 @@ export function renderFlamePreview(
   renderer.setGradientLUT(buildGradientLUT(preset.gradientStops));
   renderer.setToneMapping(preset.toneMapping);
   renderer.setTransparentBackground(false);
+  renderer.setSolidShading(
+    preset.shading3D
+      ? cloneSolidShadingSettings(preset.shading3D)
+      : DEFAULT_SOLID_SHADING_SETTINGS
+  );
+  renderer.setPostProcess(clonePostProcessSettings(preset.postProcess));
   renderer.accumulatePass(samples);
   renderer.renderToCanvas();
   return canvas.toDataURL('image/png');

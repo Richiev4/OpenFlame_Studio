@@ -38,15 +38,19 @@ import {
   VARIATION_PARAM_SPECS,
   type VariationParamSpec,
 } from '../engine/variations';
+import { DEFAULT_SOLID_SHADING_SETTINGS } from '../engine/FlameRenderer';
 import { isPostProcessIdentity } from '../engine/postProcess';
 import type {
   AffineMatrix,
+  BokehShape,
   Camera,
   ColoringMode,
   GradientStop,
   ParameterizedVariationId,
   PostProcessSettings,
   RenderStats,
+  ShadingMode3D,
+  SolidShadingSettings,
   SubFlameColorMode,
   SubFlameConfig,
   ToneMapping,
@@ -104,6 +108,9 @@ interface ControlPanelProps {
   onResetPostTransform: (id: string) => void;
   onUpdateCamera: (patch: Partial<Camera>) => void;
   onResetCamera3D: () => void;
+  shading3D: SolidShadingSettings;
+  onUpdateShading3D: (patch: Partial<SolidShadingSettings>) => void;
+  onResetShading3D: () => void;
   onUpdateToneMapping: (patch: Partial<ToneMapping>) => void;
   onUpdatePostProcess: (patch: Partial<PostProcessSettings>) => void;
   onResetPostProcess: () => void;
@@ -237,7 +244,8 @@ const VariationParamSubPanel: React.FC<VariationParamSubPanelProps> = ({
     variationId === 'crop' ||
     variationId === 'lazysusan' ||
     variationId === 'wedge_julia' ||
-    variationId === 'waves2_3d';
+    variationId === 'waves2_3d' ||
+    variationId === 'supershape3d';
 
   let fields: React.ReactNode;
   switch (variationId) {
@@ -359,6 +367,78 @@ const VariationParamSubPanel: React.FC<VariationParamSubPanelProps> = ({
         transformId,
         'julian3d',
         allParams.julian3d,
+        onUpdateVariationParam
+      );
+      break;
+    case 'juliascope3d':
+      fields = renderParamFields(
+        transformId,
+        'juliascope3d',
+        allParams.juliascope3d,
+        onUpdateVariationParam
+      );
+      break;
+    case 'julia3dz':
+      fields = renderParamFields(
+        transformId,
+        'julia3dz',
+        allParams.julia3dz,
+        onUpdateVariationParam
+      );
+      break;
+    case 'mandelbulb':
+      fields = renderParamFields(
+        transformId,
+        'mandelbulb',
+        allParams.mandelbulb,
+        onUpdateVariationParam
+      );
+      break;
+    case 'menger_sponge':
+      fields = renderParamFields(
+        transformId,
+        'menger_sponge',
+        allParams.menger_sponge,
+        onUpdateVariationParam
+      );
+      break;
+    case 'sierpinski3d':
+      fields = renderParamFields(
+        transformId,
+        'sierpinski3d',
+        allParams.sierpinski3d,
+        onUpdateVariationParam
+      );
+      break;
+    case 'supershape3d':
+      fields = renderParamFields(
+        transformId,
+        'supershape3d',
+        allParams.supershape3d,
+        onUpdateVariationParam
+      );
+      break;
+    case 'helix3d':
+      fields = renderParamFields(
+        transformId,
+        'helix3d',
+        allParams.helix3d,
+        onUpdateVariationParam
+      );
+      break;
+    case 'mobius_strip':
+      fields = renderParamFields(
+        transformId,
+        'mobius_strip',
+        allParams.mobius_strip,
+        onUpdateVariationParam
+      );
+      break;
+    case 'primitives3d':
+      fields = renderParamFields(
+        transformId,
+        'primitives3d',
+        allParams.primitives3d,
         onUpdateVariationParam
       );
       break;
@@ -902,6 +982,7 @@ const TransformPropertiesBody: React.FC<TransformPropertiesBodyProps> = ({
 type SectionId =
   | 'viewportRender'
   | 'camera3d'
+  | 'shading3d'
   | 'transforms'
   | 'finalTransforms'
   | 'postTransform'
@@ -913,6 +994,7 @@ type SectionId =
 const ALL_SECTION_IDS: readonly SectionId[] = [
   'viewportRender',
   'camera3d',
+  'shading3d',
   'transforms',
   'finalTransforms',
   'postTransform',
@@ -925,6 +1007,7 @@ const ALL_SECTION_IDS: readonly SectionId[] = [
 const DEFAULT_OPEN_SECTIONS: Record<SectionId, boolean> = {
   viewportRender: false,
   camera3d: false,
+  shading3d: false,
   transforms: true,
   finalTransforms: false,
   postTransform: false,
@@ -1022,6 +1105,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   onResetPostTransform,
   onUpdateCamera,
   onResetCamera3D,
+  shading3D,
+  onUpdateShading3D,
+  onResetShading3D,
   onUpdateToneMapping,
   onUpdatePostProcess,
   onResetPostProcess,
@@ -1734,15 +1820,23 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           {(() => {
             const camPitch = camera.camPitch ?? 0;
             const camYaw = camera.camYaw ?? 0;
+            const camBank = camera.camBank ?? 0;
+            const camZ = camera.camZ ?? 0;
             const camPerspective = camera.camPerspective ?? 0;
             const camDOF = camera.camDOF ?? 0;
             const camZFocus = camera.camZFocus ?? 0;
+            const camDOFShape: BokehShape = camera.camDOFShape ?? 'circle';
+            const camDOFSides = camera.camDOFSides ?? 6;
+            const camDOFExponent = camera.camDOFExponent ?? 2;
             const has3DActive =
               camPitch !== 0 ||
               camYaw !== 0 ||
+              camBank !== 0 ||
+              camZ !== 0 ||
               camPerspective !== 0 ||
               camDOF !== 0 ||
-              camZFocus !== 0;
+              camZFocus !== 0 ||
+              camDOFShape !== 'circle';
 
             return (
               <CollapsibleSection
@@ -1762,7 +1856,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     type="button"
                     onClick={onResetCamera3D}
                     disabled={!has3DActive}
-                    title="Reset Pitch, Yaw, Perspective, DOF & Focus Z to flat 2D view"
+                    title="Reset Pitch, Yaw, Bank, Cam Z, Perspective, DOF & Bokeh to flat 2D view"
                     className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-[#1a1f2b] hover:bg-[#232a3a] disabled:opacity-45 disabled:pointer-events-none text-slate-300 hover:text-slate-100 border border-[#2a3242] rounded transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <RotateCcw className="w-2.5 h-2.5" />
@@ -1794,6 +1888,27 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   onDoubleClickReset={() => onUpdateCamera({ camYaw: 0 })}
                 />
                 <SliderRow
+                  label="Bank"
+                  value={camBank}
+                  min={-180}
+                  max={180}
+                  step={1}
+                  decimals={0}
+                  unit="°"
+                  onChange={(next) => onUpdateCamera({ camBank: next })}
+                  onDoubleClickReset={() => onUpdateCamera({ camBank: 0 })}
+                />
+                <SliderRow
+                  label="Camera Z"
+                  value={camZ}
+                  min={-3}
+                  max={3}
+                  step={0.05}
+                  decimals={2}
+                  onChange={(next) => onUpdateCamera({ camZ: next })}
+                  onDoubleClickReset={() => onUpdateCamera({ camZ: 0 })}
+                />
+                <SliderRow
                   label="Perspective"
                   value={camPerspective}
                   min={0}
@@ -1823,6 +1938,257 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   onChange={(next) => onUpdateCamera({ camZFocus: next })}
                   onDoubleClickReset={() => onUpdateCamera({ camZFocus: 0 })}
                 />
+
+                <div className="pt-2.5 border-t border-[#1e2430] space-y-2.5">
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-slate-300">
+                      Bokeh Aperture Shape
+                      <select
+                        aria-label="Bokeh Aperture Shape"
+                        value={camDOFShape}
+                        onChange={(e) =>
+                          onUpdateCamera({ camDOFShape: e.target.value as BokehShape })
+                        }
+                        className="mt-1.5 w-full bg-[#141821] hover:bg-[#1a1f2b] border border-[#252c3b] focus:border-amber-500/60 rounded px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none cursor-pointer"
+                      >
+                        <option value="circle">Circle (Gaussian Disk)</option>
+                        <option value="polygon">Polygon (N-Gon Aperture)</option>
+                        <option value="ring">Ring (Donut Bokeh)</option>
+                        <option value="star">Star (N-Pointed)</option>
+                        <option value="heart">Heart</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  {(camDOFShape === 'polygon' || camDOFShape === 'star') && (
+                    <SliderRow
+                      label="Aperture Sides"
+                      value={camDOFSides}
+                      min={3}
+                      max={12}
+                      step={1}
+                      decimals={0}
+                      onChange={(next) => onUpdateCamera({ camDOFSides: Math.round(next) })}
+                      onDoubleClickReset={() => onUpdateCamera({ camDOFSides: 6 })}
+                    />
+                  )}
+
+                  {camDOF > 0 && (
+                    <SliderRow
+                      label="Bokeh Exponent"
+                      value={camDOFExponent}
+                      min={0.5}
+                      max={4}
+                      step={0.05}
+                      decimals={2}
+                      onChange={(next) => onUpdateCamera({ camDOFExponent: next })}
+                      onDoubleClickReset={() => onUpdateCamera({ camDOFExponent: 2 })}
+                    />
+                  )}
+                </div>
+              </CollapsibleSection>
+            );
+          })()}
+
+          {(() => {
+            const isNonDefaultShading =
+              shading3D.mode !== 'flame' ||
+              Math.abs(shading3D.ambient - DEFAULT_SOLID_SHADING_SETTINGS.ambient) > 1e-3 ||
+              Math.abs(shading3D.diffuse - DEFAULT_SOLID_SHADING_SETTINGS.diffuse) > 1e-3 ||
+              Math.abs(shading3D.specular - DEFAULT_SOLID_SHADING_SETTINGS.specular) > 1e-3 ||
+              Math.abs(shading3D.shininess - DEFAULT_SOLID_SHADING_SETTINGS.shininess) > 1e-3 ||
+              Math.abs(shading3D.lightAzimuth - DEFAULT_SOLID_SHADING_SETTINGS.lightAzimuth) >
+                1e-3 ||
+              Math.abs(
+                shading3D.lightElevation - DEFAULT_SOLID_SHADING_SETTINGS.lightElevation
+              ) > 1e-3 ||
+              Math.abs(shading3D.depthFog - DEFAULT_SOLID_SHADING_SETTINGS.depthFog) > 1e-3 ||
+              Math.abs(shading3D.aoStrength - DEFAULT_SOLID_SHADING_SETTINGS.aoStrength) > 1e-3;
+
+            const shadingModes: ReadonlyArray<{ id: ShadingMode3D; label: string }> = [
+              { id: 'flame', label: 'Flame' },
+              { id: 'solid', label: 'Solid' },
+              { id: 'depth', label: 'Depth' },
+            ];
+
+            return (
+              <CollapsibleSection
+                title="3D Shading & Solid Mode"
+                isOpen={openSections.shading3d}
+                onToggle={() => toggleSection('shading3d')}
+                badge={
+                  shading3D.mode !== 'flame' ? (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-mono uppercase text-amber-300">
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+                      {shading3D.mode}
+                    </span>
+                  ) : null
+                }
+                actions={
+                  <button
+                    type="button"
+                    onClick={onResetShading3D}
+                    disabled={!isNonDefaultShading}
+                    title="Reset 3D shading mode and lighting to defaults"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-[#1a1f2b] hover:bg-[#232a3a] disabled:opacity-45 disabled:pointer-events-none text-slate-300 hover:text-slate-100 border border-[#2a3242] rounded transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-2.5 h-2.5" />
+                    Reset
+                  </button>
+                }
+                bodyClassName="space-y-3"
+              >
+                <div className="space-y-1.5">
+                  <span className="block text-[11px] font-medium text-slate-400">
+                    Rendering Mode
+                  </span>
+                  <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#0e1118] border border-[#222834] rounded">
+                    {shadingModes.map((item) => {
+                      const active = shading3D.mode === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => onUpdateShading3D({ mode: item.id })}
+                          className={`px-2 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-amber-500/20 border border-amber-500/60 text-amber-300'
+                              : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-snug">
+                    {shading3D.mode === 'solid'
+                      ? 'Z-buffered front-surface occlusion with normal-estimated Blinn-Phong lighting, SSAO, and depth fog.'
+                      : shading3D.mode === 'depth'
+                        ? 'Visualizes the per-pixel Z-buffer depth map (brighter = closer to camera).'
+                        : 'Classic log-density fractal flame accumulation.'}
+                  </p>
+                </div>
+
+                {shading3D.mode === 'solid' && (
+                  <div className="pt-2.5 border-t border-[#1e2430] space-y-3">
+                    <SliderRow
+                      label="Ambient"
+                      value={shading3D.ambient}
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      decimals={2}
+                      onChange={(ambient) => onUpdateShading3D({ ambient })}
+                      onDoubleClickReset={() =>
+                        onUpdateShading3D({
+                          ambient: DEFAULT_SOLID_SHADING_SETTINGS.ambient,
+                        })
+                      }
+                    />
+                    <SliderRow
+                      label="Diffuse"
+                      value={shading3D.diffuse}
+                      min={0}
+                      max={2}
+                      step={0.02}
+                      decimals={2}
+                      onChange={(diffuse) => onUpdateShading3D({ diffuse })}
+                      onDoubleClickReset={() =>
+                        onUpdateShading3D({
+                          diffuse: DEFAULT_SOLID_SHADING_SETTINGS.diffuse,
+                        })
+                      }
+                    />
+                    <SliderRow
+                      label="Specular"
+                      value={shading3D.specular}
+                      min={0}
+                      max={2}
+                      step={0.02}
+                      decimals={2}
+                      onChange={(specular) => onUpdateShading3D({ specular })}
+                      onDoubleClickReset={() =>
+                        onUpdateShading3D({
+                          specular: DEFAULT_SOLID_SHADING_SETTINGS.specular,
+                        })
+                      }
+                    />
+                    <SliderRow
+                      label="Shininess"
+                      value={shading3D.shininess}
+                      min={4}
+                      max={64}
+                      step={1}
+                      decimals={0}
+                      onChange={(shininess) => onUpdateShading3D({ shininess })}
+                      onDoubleClickReset={() =>
+                        onUpdateShading3D({
+                          shininess: DEFAULT_SOLID_SHADING_SETTINGS.shininess,
+                        })
+                      }
+                    />
+                    <SliderRow
+                      label="Light Azimuth"
+                      value={shading3D.lightAzimuth}
+                      min={-180}
+                      max={180}
+                      step={1}
+                      decimals={0}
+                      unit="°"
+                      onChange={(lightAzimuth) => onUpdateShading3D({ lightAzimuth })}
+                      onDoubleClickReset={() =>
+                        onUpdateShading3D({
+                          lightAzimuth: DEFAULT_SOLID_SHADING_SETTINGS.lightAzimuth,
+                        })
+                      }
+                    />
+                    <SliderRow
+                      label="Light Elevation"
+                      value={shading3D.lightElevation}
+                      min={-90}
+                      max={90}
+                      step={1}
+                      decimals={0}
+                      unit="°"
+                      onChange={(lightElevation) => onUpdateShading3D({ lightElevation })}
+                      onDoubleClickReset={() =>
+                        onUpdateShading3D({
+                          lightElevation: DEFAULT_SOLID_SHADING_SETTINGS.lightElevation,
+                        })
+                      }
+                    />
+                    <SliderRow
+                      label="Ambient Occlusion"
+                      value={shading3D.aoStrength}
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      decimals={2}
+                      onChange={(aoStrength) => onUpdateShading3D({ aoStrength })}
+                      onDoubleClickReset={() =>
+                        onUpdateShading3D({
+                          aoStrength: DEFAULT_SOLID_SHADING_SETTINGS.aoStrength,
+                        })
+                      }
+                    />
+                    <SliderRow
+                      label="Depth Fog"
+                      value={shading3D.depthFog}
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      decimals={2}
+                      onChange={(depthFog) => onUpdateShading3D({ depthFog })}
+                      onDoubleClickReset={() =>
+                        onUpdateShading3D({
+                          depthFog: DEFAULT_SOLID_SHADING_SETTINGS.depthFog,
+                        })
+                      }
+                    />
+                  </div>
+                )}
               </CollapsibleSection>
             );
           })()}

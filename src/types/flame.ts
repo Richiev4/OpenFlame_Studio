@@ -62,16 +62,35 @@ export type VariationId =
   | 'ztranslate'
   | 'zscale'
   | 'zcone'
+  | 'zblur'
   | 'flatten'
   | 'hemisphere'
+  | 'spherical3d'
   | 'curl3d'
   | 'bubble3d'
   | 'torus3d'
   | 'julian3d'
+  | 'juliascope3d'
+  | 'julia3dz'
+  | 'mandelbulb'
+  | 'menger_sponge'
+  | 'sierpinski3d'
+  | 'supershape3d'
+  | 'helix3d'
+  | 'mobius_strip'
+  | 'primitives3d'
   | 'waves2_3d'
   | 'splits3d'
+  | 'pre_rotate_x'
+  | 'pre_rotate_y'
+  | 'pre_ztranslate'
+  | 'pre_zscale'
+  | 'pre_flatten'
   | 'post_rotate_x'
   | 'post_rotate_y'
+  | 'post_ztranslate'
+  | 'post_zscale'
+  | 'post_flatten'
   | 'subflame';
 
 export type ParameterizedVariationId =
@@ -102,6 +121,15 @@ export type ParameterizedVariationId =
   | 'flux'
   | 'torus3d'
   | 'julian3d'
+  | 'juliascope3d'
+  | 'julia3dz'
+  | 'mandelbulb'
+  | 'menger_sponge'
+  | 'sierpinski3d'
+  | 'supershape3d'
+  | 'helix3d'
+  | 'mobius_strip'
+  | 'primitives3d'
   | 'waves2_3d'
   | 'splits3d';
 
@@ -266,6 +294,55 @@ export interface Julian3dParams {
   zpower: number;
 }
 
+export interface Juliascope3dParams {
+  power: number;
+  dist: number;
+  zpower: number;
+}
+
+export interface Julia3dzParams {
+  power: number;
+}
+
+export interface MandelbulbParams {
+  power: number;
+  iterations: number;
+}
+
+export interface MengerSpongeParams {
+  scale: number;
+}
+
+export interface Sierpinski3dParams {
+  scale: number;
+}
+
+export interface Supershape3dParams {
+  m: number;
+  n1: number;
+  n2: number;
+  n3: number;
+  radius: number;
+}
+
+export interface Helix3dParams {
+  radius: number;
+  turns: number;
+  pitch: number;
+}
+
+export interface MobiusStripParams {
+  radius: number;
+  width: number;
+  twist: number;
+}
+
+export interface Primitives3dParams {
+  shape: number;
+  size: number;
+  hollow: number;
+}
+
 export interface Waves2_3dParams {
   freqx: number;
   freqy: number;
@@ -309,6 +386,15 @@ export interface VariationParams {
   flux: FluxParams;
   torus3d: Torus3dParams;
   julian3d: Julian3dParams;
+  juliascope3d: Juliascope3dParams;
+  julia3dz: Julia3dzParams;
+  mandelbulb: MandelbulbParams;
+  menger_sponge: MengerSpongeParams;
+  sierpinski3d: Sierpinski3dParams;
+  supershape3d: Supershape3dParams;
+  helix3d: Helix3dParams;
+  mobius_strip: MobiusStripParams;
+  primitives3d: Primitives3dParams;
   waves2_3d: Waves2_3dParams;
   splits3d: Splits3dParams;
 }
@@ -352,6 +438,8 @@ export interface Transform extends AffineMatrix {
   enabled?: boolean;
 }
 
+export type BokehShape = 'circle' | 'polygon' | 'ring' | 'star' | 'heart';
+
 export interface Camera {
   x: number;
   y: number;
@@ -359,9 +447,14 @@ export interface Camera {
   rotation: number;
   camPitch?: number;
   camYaw?: number;
+  camBank?: number;
+  camZ?: number;
   camPerspective?: number;
   camDOF?: number;
   camZFocus?: number;
+  camDOFShape?: BokehShape;
+  camDOFSides?: number;
+  camDOFExponent?: number;
 }
 
 export interface GradientStop {
@@ -430,6 +523,20 @@ export interface PostProcessSettings {
 
 export type ColoringMode = 'ifs' | 'radial' | 'velocity' | 'z-depth';
 
+export type ShadingMode3D = 'flame' | 'solid' | 'depth';
+
+export interface SolidShadingSettings {
+  mode: ShadingMode3D;
+  ambient: number;
+  diffuse: number;
+  specular: number;
+  shininess: number;
+  lightAzimuth: number;
+  lightElevation: number;
+  depthFog: number;
+  aoStrength: number;
+}
+
 export interface FlamePreset {
   id: string;
   name: string;
@@ -438,15 +545,21 @@ export interface FlamePreset {
   camera: Camera;
   camPitch?: number;
   camYaw?: number;
+  camBank?: number;
+  camZ?: number;
   camPerspective?: number;
   camDOF?: number;
   camZFocus?: number;
+  camDOFShape?: BokehShape;
+  camDOFSides?: number;
+  camDOFExponent?: number;
   toneMapping: ToneMapping;
   gradientStops: GradientStop[];
   coloringMode?: ColoringMode;
   colorScale?: number;
   transparentBackground: boolean;
   postProcess?: PostProcessSettings;
+  shading3D?: SolidShadingSettings;
 }
 
 export interface SavedFlame extends FlamePreset {

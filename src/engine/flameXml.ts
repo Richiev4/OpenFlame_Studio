@@ -98,16 +98,43 @@ const VARIATION_ATTR_ALIASES: Readonly<Record<string, VariationId>> = {
   ztranslate: 'ztranslate',
   zscale: 'zscale',
   zcone: 'zcone',
+  zblur: 'zblur',
   flatten: 'flatten',
   hemisphere: 'hemisphere',
+  spherical3d: 'spherical3d',
   curl3d: 'curl3d',
   bubble3d: 'bubble3d',
   torus3d: 'torus3d',
   julian3d: 'julian3d',
+  juliascope3d: 'juliascope3d',
+  juliascope3dc: 'juliascope3d',
+  julia3dz: 'julia3dz',
+  julia3d: 'julia3dz',
+  mandelbulb: 'mandelbulb',
+  menger_sponge: 'menger_sponge',
+  menger: 'menger_sponge',
+  sierpinski3d: 'sierpinski3d',
+  sierpinski_3d: 'sierpinski3d',
+  supershape3d: 'supershape3d',
+  supershape: 'supershape3d',
+  helix3d: 'helix3d',
+  helix: 'helix3d',
+  mobius_strip: 'mobius_strip',
+  mobiusstrip: 'mobius_strip',
+  primitives3d: 'primitives3d',
+  primitives_wf: 'primitives3d',
   waves2_3d: 'waves2_3d',
   splits3d: 'splits3d',
+  pre_rotate_x: 'pre_rotate_x',
+  pre_rotate_y: 'pre_rotate_y',
+  pre_ztranslate: 'pre_ztranslate',
+  pre_zscale: 'pre_zscale',
+  pre_flatten: 'pre_flatten',
   post_rotate_x: 'post_rotate_x',
   post_rotate_y: 'post_rotate_y',
+  post_ztranslate: 'post_ztranslate',
+  post_zscale: 'post_zscale',
+  post_flatten: 'post_flatten',
 };
 
 const SERIALIZE_VARIATION_ATTR_NAMES: Partial<Record<VariationId, string>> = {
@@ -213,6 +240,44 @@ const PARAM_ATTR_BINDINGS: Readonly<Record<string, ParamAttrBinding>> = {
   julian3d_power: { variationId: 'julian3d', paramKey: 'power' },
   julian3d_dist: { variationId: 'julian3d', paramKey: 'dist' },
   julian3d_zpower: { variationId: 'julian3d', paramKey: 'zpower' },
+  juliascope3d_power: { variationId: 'juliascope3d', paramKey: 'power' },
+  juliascope3d_dist: { variationId: 'juliascope3d', paramKey: 'dist' },
+  juliascope3d_zpower: { variationId: 'juliascope3d', paramKey: 'zpower' },
+  juliascope3dc_power: { variationId: 'juliascope3d', paramKey: 'power' },
+  juliascope3dc_dist: { variationId: 'juliascope3d', paramKey: 'dist' },
+  juliascope3dc_zpower: { variationId: 'juliascope3d', paramKey: 'zpower' },
+  julia3dz_power: { variationId: 'julia3dz', paramKey: 'power' },
+  julia3d_power: { variationId: 'julia3dz', paramKey: 'power' },
+  mandelbulb_power: { variationId: 'mandelbulb', paramKey: 'power' },
+  mandelbulb_iterations: { variationId: 'mandelbulb', paramKey: 'iterations' },
+  menger_sponge_scale: { variationId: 'menger_sponge', paramKey: 'scale' },
+  menger_scale: { variationId: 'menger_sponge', paramKey: 'scale' },
+  sierpinski3d_scale: { variationId: 'sierpinski3d', paramKey: 'scale' },
+  sierpinski_3d_scale: { variationId: 'sierpinski3d', paramKey: 'scale' },
+  supershape3d_m: { variationId: 'supershape3d', paramKey: 'm' },
+  supershape3d_n1: { variationId: 'supershape3d', paramKey: 'n1' },
+  supershape3d_n2: { variationId: 'supershape3d', paramKey: 'n2' },
+  supershape3d_n3: { variationId: 'supershape3d', paramKey: 'n3' },
+  supershape3d_radius: { variationId: 'supershape3d', paramKey: 'radius' },
+  supershape_m: { variationId: 'supershape3d', paramKey: 'm' },
+  supershape_n1: { variationId: 'supershape3d', paramKey: 'n1' },
+  supershape_n2: { variationId: 'supershape3d', paramKey: 'n2' },
+  supershape_n3: { variationId: 'supershape3d', paramKey: 'n3' },
+  supershape_radius: { variationId: 'supershape3d', paramKey: 'radius' },
+  helix3d_radius: { variationId: 'helix3d', paramKey: 'radius' },
+  helix3d_turns: { variationId: 'helix3d', paramKey: 'turns' },
+  helix3d_pitch: { variationId: 'helix3d', paramKey: 'pitch' },
+  helix_radius: { variationId: 'helix3d', paramKey: 'radius' },
+  helix_turns: { variationId: 'helix3d', paramKey: 'turns' },
+  helix_pitch: { variationId: 'helix3d', paramKey: 'pitch' },
+  mobius_strip_radius: { variationId: 'mobius_strip', paramKey: 'radius' },
+  mobius_strip_width: { variationId: 'mobius_strip', paramKey: 'width' },
+  mobius_strip_twist: { variationId: 'mobius_strip', paramKey: 'twist' },
+  primitives3d_shape: { variationId: 'primitives3d', paramKey: 'shape' },
+  primitives3d_size: { variationId: 'primitives3d', paramKey: 'size' },
+  primitives3d_hollow: { variationId: 'primitives3d', paramKey: 'hollow' },
+  primitives_wf_shape: { variationId: 'primitives3d', paramKey: 'shape' },
+  primitives_wf_size: { variationId: 'primitives3d', paramKey: 'size' },
   waves2_3d_freqx: { variationId: 'waves2_3d', paramKey: 'freqx' },
   waves2_3d_freqy: { variationId: 'waves2_3d', paramKey: 'freqy' },
   waves2_3d_freqz: { variationId: 'waves2_3d', paramKey: 'freqz' },
@@ -289,8 +354,11 @@ function parseCamera(flameEl: Element): Camera {
   const rotation = (rotateDegrees * Math.PI) / 180;
   const camPitchRad = parseFiniteFloat(flameEl.getAttribute('cam_pitch'), 0);
   const camYawRad = parseFiniteFloat(flameEl.getAttribute('cam_yaw'), 0);
+  const camBankRad = parseFiniteFloat(flameEl.getAttribute('cam_bank'), 0);
   const camPitch = clampRange((camPitchRad * 180) / Math.PI, -180, 180);
   const camYaw = clampRange((camYawRad * 180) / Math.PI, -180, 180);
+  const camBank = clampRange((camBankRad * 180) / Math.PI, -180, 180);
+  const camZ = clampRange(parseFiniteFloat(flameEl.getAttribute('cam_z'), 0), -3, 3);
   const camPerspective = clampRange(
     parseFiniteFloat(flameEl.getAttribute('cam_perspective'), 0),
     0,
@@ -298,6 +366,22 @@ function parseCamera(flameEl: Element): Camera {
   );
   const camDOF = clampRange(parseFiniteFloat(flameEl.getAttribute('cam_dof'), 0), 0, 1);
   const camZFocus = clampRange(parseFiniteFloat(flameEl.getAttribute('cam_zpos'), 0), -3, 3);
+  const rawShape = flameEl.getAttribute('cam_dof_shape')?.trim().toLowerCase();
+  const camDOFShape =
+    rawShape === 'polygon' ||
+    rawShape === 'ring' ||
+    rawShape === 'star' ||
+    rawShape === 'heart'
+      ? rawShape
+      : 'circle';
+  const camDOFSides = Math.round(
+    clampRange(parseFiniteFloat(flameEl.getAttribute('cam_dof_sides'), 6), 3, 12)
+  );
+  const camDOFExponent = clampRange(
+    parseFiniteFloat(flameEl.getAttribute('cam_dof_exponent'), 2),
+    0.5,
+    4
+  );
 
   return {
     x,
@@ -306,9 +390,14 @@ function parseCamera(flameEl: Element): Camera {
     rotation,
     camPitch,
     camYaw,
+    camBank,
+    camZ,
     camPerspective,
     camDOF,
     camZFocus,
+    camDOFShape,
+    camDOFSides,
+    camDOFExponent,
   };
 }
 
@@ -663,9 +752,14 @@ export function serializeFlameXml(preset: FlamePreset): string {
   const rotateDeg = (preset.camera.rotation * 180) / Math.PI;
   const camPitchDeg = preset.camera.camPitch ?? preset.camPitch ?? 0;
   const camYawDeg = preset.camera.camYaw ?? preset.camYaw ?? 0;
+  const camBankDeg = preset.camera.camBank ?? preset.camBank ?? 0;
+  const camZ = preset.camera.camZ ?? preset.camZ ?? 0;
   const camPerspective = preset.camera.camPerspective ?? preset.camPerspective ?? 0;
   const camDOF = preset.camera.camDOF ?? preset.camDOF ?? 0;
   const camZFocus = preset.camera.camZFocus ?? preset.camZFocus ?? 0;
+  const camDOFShape = preset.camera.camDOFShape ?? preset.camDOFShape ?? 'circle';
+  const camDOFSides = preset.camera.camDOFSides ?? preset.camDOFSides ?? 6;
+  const camDOFExponent = preset.camera.camDOFExponent ?? preset.camDOFExponent ?? 2;
 
   const flameAttrs = [
     `name="${safeName}"`,
@@ -676,9 +770,14 @@ export function serializeFlameXml(preset: FlamePreset): string {
     `rotate="${formatXmlNumber(rotateDeg, 4)}"`,
     `cam_pitch="${formatXmlNumber((camPitchDeg * Math.PI) / 180, 6)}"`,
     `cam_yaw="${formatXmlNumber((camYawDeg * Math.PI) / 180, 6)}"`,
+    `cam_bank="${formatXmlNumber((camBankDeg * Math.PI) / 180, 6)}"`,
+    `cam_z="${formatXmlNumber(camZ, 4)}"`,
     `cam_perspective="${formatXmlNumber(camPerspective, 4)}"`,
     `cam_dof="${formatXmlNumber(camDOF, 4)}"`,
     `cam_zpos="${formatXmlNumber(camZFocus, 4)}"`,
+    `cam_dof_shape="${camDOFShape}"`,
+    `cam_dof_sides="${Math.round(camDOFSides)}"`,
+    `cam_dof_exponent="${formatXmlNumber(camDOFExponent, 2)}"`,
     `oversample="1"`,
     `filter="0.4"`,
     `quality="100"`,

@@ -95,9 +95,14 @@ export const BottomCameraBar: React.FC<BottomCameraBarProps> = ({
 
   const camPitch = camera.camPitch ?? 0;
   const camYaw = camera.camYaw ?? 0;
+  const camBank = camera.camBank ?? 0;
+  const camZ = camera.camZ ?? 0;
   const camPerspective = camera.camPerspective ?? 0;
   const camDOF = camera.camDOF ?? 0;
   const camZFocus = camera.camZFocus ?? 0;
+  const camDOFShape = camera.camDOFShape ?? 'circle';
+  const camDOFSides = camera.camDOFSides ?? 6;
+  const camDOFExponent = camera.camDOFExponent ?? 2;
 
   const rotationDeg = Math.round(normalizeDegrees((camera.rotation * 180) / Math.PI));
   const zoomSliderVal = zoomToSlider(camera.zoom);
@@ -111,9 +116,12 @@ export const BottomCameraBar: React.FC<BottomCameraBarProps> = ({
   const has3DActive =
     camPitch !== 0 ||
     camYaw !== 0 ||
+    camBank !== 0 ||
+    camZ !== 0 ||
     camPerspective !== 0 ||
     camDOF !== 0 ||
-    camZFocus !== 0;
+    camZFocus !== 0 ||
+    camDOFShape !== 'circle';
 
   const hasCameraChanged =
     Math.abs(camera.x - baseCamera.x) > 1e-4 ||
@@ -122,9 +130,14 @@ export const BottomCameraBar: React.FC<BottomCameraBarProps> = ({
     Math.abs(camera.rotation - baseCamera.rotation) > 1e-4 ||
     camPitch !== (baseCamera.camPitch ?? 0) ||
     camYaw !== (baseCamera.camYaw ?? 0) ||
+    camBank !== (baseCamera.camBank ?? 0) ||
+    camZ !== (baseCamera.camZ ?? 0) ||
     camPerspective !== (baseCamera.camPerspective ?? 0) ||
     camDOF !== (baseCamera.camDOF ?? 0) ||
-    camZFocus !== (baseCamera.camZFocus ?? 0);
+    camZFocus !== (baseCamera.camZFocus ?? 0) ||
+    camDOFShape !== (baseCamera.camDOFShape ?? 'circle') ||
+    camDOFSides !== (baseCamera.camDOFSides ?? 6) ||
+    camDOFExponent !== (baseCamera.camDOFExponent ?? 2);
 
   return (
     <section
@@ -244,7 +257,7 @@ export const BottomCameraBar: React.FC<BottomCameraBarProps> = ({
             />
           </div>
 
-          <div className="pt-2 border-t border-[#1b202b] grid grid-cols-2 sm:grid-cols-5 gap-x-4 gap-y-2">
+          <div className="pt-2 border-t border-[#1b202b] grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-x-4 gap-y-2">
             <CompactSlider
               label="Pitch"
               displayValue={`${Math.round(camPitch)}°`}
@@ -266,6 +279,28 @@ export const BottomCameraBar: React.FC<BottomCameraBarProps> = ({
               ariaLabel="3D Camera Yaw"
               onChange={(next) => onUpdateCamera({ camYaw: next })}
               onDoubleClickReset={() => onUpdateCamera({ camYaw: 0 })}
+            />
+            <CompactSlider
+              label="Bank"
+              displayValue={`${Math.round(camBank)}°`}
+              value={camBank}
+              min={-180}
+              max={180}
+              step={1}
+              ariaLabel="3D Camera Bank"
+              onChange={(next) => onUpdateCamera({ camBank: next })}
+              onDoubleClickReset={() => onUpdateCamera({ camBank: 0 })}
+            />
+            <CompactSlider
+              label="Cam Z"
+              displayValue={camZ.toFixed(2)}
+              value={camZ}
+              min={-3}
+              max={3}
+              step={0.05}
+              ariaLabel="3D Camera Z Position"
+              onChange={(next) => onUpdateCamera({ camZ: next })}
+              onDoubleClickReset={() => onUpdateCamera({ camZ: 0 })}
             />
             <CompactSlider
               label="Perspective"

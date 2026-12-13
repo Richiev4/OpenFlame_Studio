@@ -9,22 +9,31 @@ import type {
   Fan2Params,
   FlowerParams,
   FluxParams,
+  Helix3dParams,
   Hypertile1Params,
   Hypertile2Params,
+  Julia3dzParams,
   Julian3dParams,
   JulianParams,
+  Juliascope3dParams,
   JuliascopeParams,
   LazysusanParams,
+  MandelbulbParams,
+  MengerSpongeParams,
   MobiusParams,
+  MobiusStripParams,
   NgonParams,
   ParameterizedVariationId,
   PerspectiveParams,
   PieParams,
   Point3D,
+  Primitives3dParams,
   RectanglesParams,
   Rings2Params,
+  Sierpinski3dParams,
   Splits3dParams,
   SplitsParams,
+  Supershape3dParams,
   Torus3dParams,
   VariationId,
   VariationParams,
@@ -123,6 +132,15 @@ export const DEFAULT_VARIATION_PARAMS: VariationParams = {
   flux: { spread: 0.5 },
   torus3d: { majorRadius: 1.2, minorRadius: 0.45 },
   julian3d: { power: 4, dist: 1.0, zpower: 1.0 },
+  juliascope3d: { power: 4, dist: 1.0, zpower: 1.0 },
+  julia3dz: { power: 2 },
+  mandelbulb: { power: 8, iterations: 1 },
+  menger_sponge: { scale: 1.0 },
+  sierpinski3d: { scale: 1.0 },
+  supershape3d: { m: 6, n1: 0.5, n2: 1.7, n3: 1.7, radius: 1.0 },
+  helix3d: { radius: 0.75, turns: 2.0, pitch: 0.6 },
+  mobius_strip: { radius: 1.0, width: 0.45, twist: 1 },
+  primitives3d: { shape: 0, size: 1.0, hollow: 0.85 },
   waves2_3d: { freqx: 2.5, freqy: 2.5, freqz: 2.5, scalex: 0.3, scaley: 0.3, scalez: 0.3 },
   splits3d: { x: 0.25, y: 0.25, z: 0.25 },
 };
@@ -264,6 +282,46 @@ export const VARIATION_PARAM_SPECS: {
     { key: 'dist', label: 'Dist', min: -3, max: 3, step: 0.05, decimals: 2 },
     { key: 'zpower', label: 'Z Power', min: -3, max: 3, step: 0.05, decimals: 2 },
   ],
+  juliascope3d: [
+    { key: 'power', label: 'Power', min: -10, max: 10, step: 1, decimals: 0 },
+    { key: 'dist', label: 'Dist', min: -3, max: 3, step: 0.05, decimals: 2 },
+    { key: 'zpower', label: 'Z Power', min: -3, max: 3, step: 0.05, decimals: 2 },
+  ],
+  julia3dz: [
+    { key: 'power', label: 'Power', min: -10, max: 10, step: 1, decimals: 0 },
+  ],
+  mandelbulb: [
+    { key: 'power', label: 'Power', min: 2, max: 12, step: 1, decimals: 0 },
+    { key: 'iterations', label: 'Iterations', min: 1, max: 5, step: 1, decimals: 0 },
+  ],
+  menger_sponge: [
+    { key: 'scale', label: 'Scale', min: 0.25, max: 2.5, step: 0.05, decimals: 2 },
+  ],
+  sierpinski3d: [
+    { key: 'scale', label: 'Scale', min: 0.25, max: 2.5, step: 0.05, decimals: 2 },
+  ],
+  supershape3d: [
+    { key: 'm', label: 'M Lobes', min: 1, max: 16, step: 1, decimals: 0 },
+    { key: 'n1', label: 'N1', min: 0.2, max: 5, step: 0.05, decimals: 2 },
+    { key: 'n2', label: 'N2', min: 0.2, max: 5, step: 0.05, decimals: 2 },
+    { key: 'n3', label: 'N3', min: 0.2, max: 5, step: 0.05, decimals: 2 },
+    { key: 'radius', label: 'Radius', min: 0.2, max: 2.5, step: 0.05, decimals: 2 },
+  ],
+  helix3d: [
+    { key: 'radius', label: 'Radius', min: 0.1, max: 2.5, step: 0.05, decimals: 2 },
+    { key: 'turns', label: 'Turns', min: 0.5, max: 8, step: 0.25, decimals: 2 },
+    { key: 'pitch', label: 'Pitch', min: 0.1, max: 2.5, step: 0.05, decimals: 2 },
+  ],
+  mobius_strip: [
+    { key: 'radius', label: 'Radius', min: 0.3, max: 2.5, step: 0.05, decimals: 2 },
+    { key: 'width', label: 'Width', min: 0.1, max: 1.5, step: 0.05, decimals: 2 },
+    { key: 'twist', label: 'Half Twists', min: 1, max: 6, step: 1, decimals: 0 },
+  ],
+  primitives3d: [
+    { key: 'shape', label: 'Shape (0:Sph 1:Box 2:Cyl 3:Cone)', min: 0, max: 3, step: 1, decimals: 0 },
+    { key: 'size', label: 'Size', min: 0.2, max: 2.5, step: 0.05, decimals: 2 },
+    { key: 'hollow', label: 'Hollow Shell', min: 0, max: 1, step: 0.05, decimals: 2 },
+  ],
   waves2_3d: [
     { key: 'freqx', label: 'Freq X', min: -10, max: 10, step: 0.1, decimals: 1 },
     { key: 'freqy', label: 'Freq Y', min: -10, max: 10, step: 0.1, decimals: 1 },
@@ -310,6 +368,15 @@ export function isParameterizedVariation(
     id === 'flux' ||
     id === 'torus3d' ||
     id === 'julian3d' ||
+    id === 'juliascope3d' ||
+    id === 'julia3dz' ||
+    id === 'mandelbulb' ||
+    id === 'menger_sponge' ||
+    id === 'sierpinski3d' ||
+    id === 'supershape3d' ||
+    id === 'helix3d' ||
+    id === 'mobius_strip' ||
+    id === 'primitives3d' ||
     id === 'waves2_3d' ||
     id === 'splits3d'
   );
@@ -344,6 +411,15 @@ export function createDefaultVariationParams(
     flux?: Partial<FluxParams>;
     torus3d?: Partial<Torus3dParams>;
     julian3d?: Partial<Julian3dParams>;
+    juliascope3d?: Partial<Juliascope3dParams>;
+    julia3dz?: Partial<Julia3dzParams>;
+    mandelbulb?: Partial<MandelbulbParams>;
+    menger_sponge?: Partial<MengerSpongeParams>;
+    sierpinski3d?: Partial<Sierpinski3dParams>;
+    supershape3d?: Partial<Supershape3dParams>;
+    helix3d?: Partial<Helix3dParams>;
+    mobius_strip?: Partial<MobiusStripParams>;
+    primitives3d?: Partial<Primitives3dParams>;
     waves2_3d?: Partial<Waves2_3dParams>;
     splits3d?: Partial<Splits3dParams>;
   }
@@ -376,6 +452,15 @@ export function createDefaultVariationParams(
     flux: { ...DEFAULT_VARIATION_PARAMS.flux, ...overrides?.flux },
     torus3d: { ...DEFAULT_VARIATION_PARAMS.torus3d, ...overrides?.torus3d },
     julian3d: { ...DEFAULT_VARIATION_PARAMS.julian3d, ...overrides?.julian3d },
+    juliascope3d: { ...DEFAULT_VARIATION_PARAMS.juliascope3d, ...overrides?.juliascope3d },
+    julia3dz: { ...DEFAULT_VARIATION_PARAMS.julia3dz, ...overrides?.julia3dz },
+    mandelbulb: { ...DEFAULT_VARIATION_PARAMS.mandelbulb, ...overrides?.mandelbulb },
+    menger_sponge: { ...DEFAULT_VARIATION_PARAMS.menger_sponge, ...overrides?.menger_sponge },
+    sierpinski3d: { ...DEFAULT_VARIATION_PARAMS.sierpinski3d, ...overrides?.sierpinski3d },
+    supershape3d: { ...DEFAULT_VARIATION_PARAMS.supershape3d, ...overrides?.supershape3d },
+    helix3d: { ...DEFAULT_VARIATION_PARAMS.helix3d, ...overrides?.helix3d },
+    mobius_strip: { ...DEFAULT_VARIATION_PARAMS.mobius_strip, ...overrides?.mobius_strip },
+    primitives3d: { ...DEFAULT_VARIATION_PARAMS.primitives3d, ...overrides?.primitives3d },
     waves2_3d: { ...DEFAULT_VARIATION_PARAMS.waves2_3d, ...overrides?.waves2_3d },
     splits3d: { ...DEFAULT_VARIATION_PARAMS.splits3d, ...overrides?.splits3d },
   };
@@ -1518,6 +1603,327 @@ export const variationSplits3d: VariationFn = (ctx, out, params) => {
   splits3d(ctx, params.splits3d, out);
 };
 
+export const variationZBlur: VariationFn = (_ctx, out, _params, rand) => {
+  const g = rand() + rand() + rand() + rand() - 2;
+  out.x = 0;
+  out.y = 0;
+  out.z = g;
+};
+
+export const variationSpherical3d: VariationFn = (ctx, out) => {
+  const r2 = ctx.r2 + ctx.z * ctx.z;
+  const invR2 = 1 / (r2 + EPSILON);
+  out.x = ctx.x * invR2;
+  out.y = ctx.y * invR2;
+  out.z = ctx.z * invR2;
+};
+
+export function julia3dz(
+  ctx: VariationContext,
+  params: Julia3dzParams,
+  out: Point3D,
+  rand: () => number
+): void {
+  const power = params.power;
+  const absPower = Math.abs(power);
+  const r3d2 = ctx.r2 + ctx.z * ctx.z;
+  if (absPower < EPSILON || r3d2 < EPSILON) {
+    out.x = 0;
+    out.y = 0;
+    out.z = 0;
+    return;
+  }
+  const r3d = Math.sqrt(r3d2);
+  const rScaled = Math.pow(r3d2, 0.5 / power);
+  const k = Math.floor(rand() * absPower);
+  const angle = (ctx.theta + TWO_PI * k) / power;
+  out.x = rScaled * Math.cos(angle);
+  out.y = rScaled * Math.sin(angle);
+  out.z = rScaled * (ctx.z / r3d);
+}
+
+export function mandelbulb(
+  ctx: VariationContext,
+  params: MandelbulbParams,
+  out: Point3D
+): void {
+  const power = Math.max(1, params.power);
+  const iters = Math.max(1, Math.min(5, Math.round(params.iterations)));
+  let zx = ctx.x;
+  let zy = ctx.y;
+  let zz = ctx.z;
+  for (let i = 0; i < iters; i++) {
+    const r = Math.sqrt(zx * zx + zy * zy + zz * zz);
+    if (r < EPSILON || r > 16) break;
+    const theta = Math.acos(Math.max(-1, Math.min(1, zz / r))) * power;
+    const phi = Math.atan2(zy, zx) * power;
+    const zr = Math.pow(r, power);
+    const sinTheta = Math.sin(theta);
+    zx = zr * sinTheta * Math.cos(phi) + ctx.x;
+    zy = zr * sinTheta * Math.sin(phi) + ctx.y;
+    zz = zr * Math.cos(theta) + ctx.z;
+  }
+  out.x = zx;
+  out.y = zy;
+  out.z = zz;
+}
+
+const MENGER_OFFSETS: ReadonlyArray<readonly [number, number, number]> = (() => {
+  const list: Array<readonly [number, number, number]> = [];
+  for (let ix = -1; ix <= 1; ix++) {
+    for (let iy = -1; iy <= 1; iy++) {
+      for (let iz = -1; iz <= 1; iz++) {
+        const zeros = (ix === 0 ? 1 : 0) + (iy === 0 ? 1 : 0) + (iz === 0 ? 1 : 0);
+        if (zeros <= 1) list.push([ix, iy, iz]);
+      }
+    }
+  }
+  return list;
+})();
+
+export function juliascope3d(
+  ctx: VariationContext,
+  params: Juliascope3dParams,
+  out: Point3D,
+  rand: () => number
+): void {
+  const absPower = Math.abs(params.power);
+  const r3d2 = ctx.r2 + ctx.z * ctx.z;
+  if (absPower < EPSILON || r3d2 < EPSILON) {
+    out.x = 0;
+    out.y = 0;
+    out.z = 0;
+    return;
+  }
+  const cPower = (params.dist / params.power) * 0.5;
+  const k = Math.floor(rand() * absPower);
+  const theta = (k & 1) === 1 ? -ctx.theta : ctx.theta;
+  const t = (theta + TWO_PI * k) / params.power;
+  const rScaled = Math.pow(r3d2, cPower);
+  const r3d = Math.sqrt(r3d2);
+  out.x = rScaled * Math.cos(t);
+  out.y = rScaled * Math.sin(t);
+  out.z = params.zpower * (ctx.z / r3d) * rScaled;
+}
+
+export function mengerSponge(
+  ctx: VariationContext,
+  params: MengerSpongeParams,
+  out: Point3D,
+  rand: () => number
+): void {
+  const idx = Math.floor(rand() * 20);
+  const [ox, oy, oz] = MENGER_OFFSETS[idx >= 20 ? 19 : idx];
+  const s = params.scale / 3;
+  out.x = (ctx.x + 2 * ox) * s;
+  out.y = (ctx.y + 2 * oy) * s;
+  out.z = (ctx.z + 2 * oz) * s;
+}
+
+function evalSuperformula(
+  angle: number,
+  m: number,
+  n1: number,
+  n2: number,
+  n3: number
+): number {
+  const halfM = m * angle * 0.25;
+  const t1 = Math.pow(Math.abs(Math.cos(halfM)), n2);
+  const t2 = Math.pow(Math.abs(Math.sin(halfM)), n3);
+  const sum = t1 + t2;
+  if (sum <= EPSILON) return 0;
+  return Math.pow(sum, -1 / Math.max(0.05, n1));
+}
+
+export function supershape3d(
+  ctx: VariationContext,
+  params: Supershape3dParams,
+  out: Point3D
+): void {
+  const r3d = Math.sqrt(ctx.r2 + ctx.z * ctx.z);
+  const phi = Math.atan2(ctx.z, ctx.r);
+  const r1 = evalSuperformula(ctx.theta, params.m, params.n1, params.n2, params.n3);
+  const r2 = evalSuperformula(phi, params.m, params.n1, params.n2, params.n3);
+  const baseRad = params.radius * (0.7 + 0.3 * Math.min(2, r3d));
+  const cosPhi = Math.cos(phi);
+  out.x = baseRad * r1 * cosPhi * r2 * Math.cos(ctx.theta);
+  out.y = baseRad * r1 * cosPhi * r2 * Math.sin(ctx.theta);
+  out.z = baseRad * r2 * Math.sin(phi);
+}
+
+export function helix3d(
+  ctx: VariationContext,
+  params: Helix3dParams,
+  out: Point3D
+): void {
+  const t = ctx.x * params.turns * Math.PI;
+  const rTube = params.radius + ctx.y * 0.35;
+  out.x = rTube * Math.cos(t);
+  out.y = rTube * Math.sin(t);
+  out.z = ctx.x * params.pitch + ctx.z * 0.35;
+}
+
+export function primitives3d(
+  _ctx: VariationContext,
+  params: Primitives3dParams,
+  out: Point3D,
+  rand: () => number
+): void {
+  const shape = Math.round(params.shape);
+  const sz = params.size;
+  const h = Math.max(0, Math.min(1, params.hollow));
+
+  if (shape === 1) {
+    // Cube / Box
+    let bx = rand() * 2 - 1;
+    let by = rand() * 2 - 1;
+    let bz = rand() * 2 - 1;
+    if (h > 0 && rand() < h) {
+      const face = Math.floor(rand() * 3);
+      const sign = rand() < 0.5 ? -1 : 1;
+      if (face === 0) bx = sign;
+      else if (face === 1) by = sign;
+      else bz = sign;
+    }
+    out.x = bx * sz;
+    out.y = by * sz;
+    out.z = bz * sz;
+    return;
+  }
+
+  if (shape === 2) {
+    // Cylinder along Z
+    const phi = rand() * TWO_PI;
+    const rad = sz * (h + (1 - h) * Math.sqrt(rand()));
+    out.x = rad * Math.cos(phi);
+    out.y = rad * Math.sin(phi);
+    out.z = sz * (rand() * 2 - 1);
+    return;
+  }
+
+  if (shape === 3) {
+    // Cone along Z
+    const t = rand();
+    const phi = rand() * TWO_PI;
+    const maxR = sz * (1 - t);
+    const rad = maxR * (h + (1 - h) * Math.sqrt(rand()));
+    out.x = rad * Math.cos(phi);
+    out.y = rad * Math.sin(phi);
+    out.z = sz * (t * 2 - 1);
+    return;
+  }
+
+  // Sphere (default shape === 0)
+  const u = rand() * 2 - 1;
+  const phi = rand() * TWO_PI;
+  const s = Math.sqrt(Math.max(0, 1 - u * u));
+  const rad = sz * (h + (1 - h) * Math.cbrt(rand()));
+  out.x = rad * s * Math.cos(phi);
+  out.y = rad * s * Math.sin(phi);
+  out.z = rad * u;
+}
+
+const SIERPINSKI_3D_VERTICES: ReadonlyArray<readonly [number, number, number]> = [
+  [1, 1, 1],
+  [-1, -1, 1],
+  [-1, 1, -1],
+  [1, -1, -1],
+];
+
+export function sierpinski3d(
+  ctx: VariationContext,
+  params: Sierpinski3dParams,
+  out: Point3D,
+  rand: () => number
+): void {
+  const idx = Math.floor(rand() * 4);
+  const [vx, vy, vz] = SIERPINSKI_3D_VERTICES[idx >= 4 ? 3 : idx];
+  const s = params.scale;
+  out.x = 0.5 * (ctx.x + vx * s);
+  out.y = 0.5 * (ctx.y + vy * s);
+  out.z = 0.5 * (ctx.z + vz * s);
+}
+
+export function mobiusStrip(
+  ctx: VariationContext,
+  params: MobiusStripParams,
+  out: Point3D
+): void {
+  const u = ctx.theta;
+  const v = Math.tanh(ctx.r - 0.75) * params.width + ctx.z * 0.1;
+  const halfAngle = 0.5 * params.twist * u;
+  const ring = params.radius + v * Math.cos(halfAngle);
+  out.x = ring * Math.cos(u);
+  out.y = ring * Math.sin(u);
+  out.z = v * Math.sin(halfAngle) + ctx.z * 0.15;
+}
+
+export const variationJuliascope3d: VariationFn = (ctx, out, params, rand) => {
+  juliascope3d(ctx, params.juliascope3d, out, rand);
+};
+
+export const variationJulia3dz: VariationFn = (ctx, out, params, rand) => {
+  julia3dz(ctx, params.julia3dz, out, rand);
+};
+
+export const variationMandelbulb: VariationFn = (ctx, out, params) => {
+  mandelbulb(ctx, params.mandelbulb, out);
+};
+
+export const variationMengerSponge: VariationFn = (ctx, out, params, rand) => {
+  mengerSponge(ctx, params.menger_sponge, out, rand);
+};
+
+export const variationSierpinski3d: VariationFn = (ctx, out, params, rand) => {
+  sierpinski3d(ctx, params.sierpinski3d, out, rand);
+};
+
+export const variationSupershape3d: VariationFn = (ctx, out, params) => {
+  supershape3d(ctx, params.supershape3d, out);
+};
+
+export const variationHelix3d: VariationFn = (ctx, out, params) => {
+  helix3d(ctx, params.helix3d, out);
+};
+
+export const variationMobiusStrip: VariationFn = (ctx, out, params) => {
+  mobiusStrip(ctx, params.mobius_strip, out);
+};
+
+export const variationPrimitives3d: VariationFn = (ctx, out, params, rand) => {
+  primitives3d(ctx, params.primitives3d, out, rand);
+};
+
+export const variationPreRotateX: VariationFn = (ctx, out) => {
+  out.x = ctx.x;
+  out.y = ctx.y;
+  out.z = ctx.z;
+};
+
+export const variationPreRotateY: VariationFn = (ctx, out) => {
+  out.x = ctx.x;
+  out.y = ctx.y;
+  out.z = ctx.z;
+};
+
+export const variationPreZTranslate: VariationFn = (ctx, out) => {
+  out.x = ctx.x;
+  out.y = ctx.y;
+  out.z = ctx.z;
+};
+
+export const variationPreZScale: VariationFn = (ctx, out) => {
+  out.x = ctx.x;
+  out.y = ctx.y;
+  out.z = ctx.z;
+};
+
+export const variationPreFlatten: VariationFn = (ctx, out) => {
+  out.x = ctx.x;
+  out.y = ctx.y;
+  out.z = 0;
+};
+
 export const variationPostRotateX: VariationFn = (ctx, out) => {
   out.x = ctx.x;
   out.y = ctx.y;
@@ -1528,6 +1934,24 @@ export const variationPostRotateY: VariationFn = (ctx, out) => {
   out.x = ctx.x;
   out.y = ctx.y;
   out.z = ctx.z;
+};
+
+export const variationPostZTranslate: VariationFn = (ctx, out) => {
+  out.x = ctx.x;
+  out.y = ctx.y;
+  out.z = ctx.z;
+};
+
+export const variationPostZScale: VariationFn = (ctx, out) => {
+  out.x = ctx.x;
+  out.y = ctx.y;
+  out.z = ctx.z;
+};
+
+export const variationPostFlatten: VariationFn = (ctx, out) => {
+  out.x = ctx.x;
+  out.y = ctx.y;
+  out.z = 0;
 };
 
 export const variationSubflame: VariationFn = (ctx, out) => {
@@ -1609,16 +2033,35 @@ export const VARIATION_DEFINITIONS: readonly VariationDefinition[] = [
   { id: 'ztranslate', label: 'ZTranslate', category: '3D', parameterized: false, fn: variationZTranslate },
   { id: 'zscale', label: 'ZScale', category: '3D', parameterized: false, fn: variationZScale },
   { id: 'zcone', label: 'ZCone', category: '3D', parameterized: false, fn: variationZCone },
+  { id: 'zblur', label: 'ZBlur', category: '3D', parameterized: false, fn: variationZBlur },
   { id: 'flatten', label: 'Flatten', category: '3D', parameterized: false, fn: variationFlatten },
   { id: 'hemisphere', label: 'Hemisphere', category: '3D', parameterized: false, fn: variationHemisphere },
+  { id: 'spherical3d', label: 'Spherical3D', category: '3D', parameterized: false, fn: variationSpherical3d },
   { id: 'curl3d', label: 'Curl3D', category: '3D', parameterized: true, fn: variationCurl3d },
   { id: 'bubble3d', label: 'Bubble3D', category: '3D', parameterized: false, fn: variationBubble3d },
   { id: 'torus3d', label: 'Torus3D', category: '3D', parameterized: true, fn: variationTorus3d },
   { id: 'julian3d', label: 'Julian3D', category: '3D', parameterized: true, fn: variationJulian3d },
+  { id: 'juliascope3d', label: 'Juliascope3D', category: '3D', parameterized: true, fn: variationJuliascope3d },
+  { id: 'julia3dz', label: 'Julia3Dz', category: '3D', parameterized: true, fn: variationJulia3dz },
+  { id: 'mandelbulb', label: 'Mandelbulb', category: '3D', parameterized: true, fn: variationMandelbulb },
+  { id: 'menger_sponge', label: 'Menger Sponge', category: '3D', parameterized: true, fn: variationMengerSponge },
+  { id: 'sierpinski3d', label: 'Sierpinski 3D', category: '3D', parameterized: true, fn: variationSierpinski3d },
+  { id: 'supershape3d', label: 'SuperShape 3D', category: '3D', parameterized: true, fn: variationSupershape3d },
+  { id: 'helix3d', label: 'Helix 3D', category: '3D', parameterized: true, fn: variationHelix3d },
+  { id: 'mobius_strip', label: 'Mobius Strip 3D', category: '3D', parameterized: true, fn: variationMobiusStrip },
+  { id: 'primitives3d', label: 'Primitives 3D (WF)', category: '3D', parameterized: true, fn: variationPrimitives3d },
   { id: 'waves2_3d', label: 'Waves2 3D', category: '3D', parameterized: true, fn: variationWaves2_3d },
   { id: 'splits3d', label: 'Splits3D', category: '3D', parameterized: true, fn: variationSplits3d },
+  { id: 'pre_rotate_x', label: 'Pre Rotate X', category: '3D', parameterized: false, fn: variationPreRotateX },
+  { id: 'pre_rotate_y', label: 'Pre Rotate Y', category: '3D', parameterized: false, fn: variationPreRotateY },
+  { id: 'pre_ztranslate', label: 'Pre ZTranslate', category: '3D', parameterized: false, fn: variationPreZTranslate },
+  { id: 'pre_zscale', label: 'Pre ZScale', category: '3D', parameterized: false, fn: variationPreZScale },
+  { id: 'pre_flatten', label: 'Pre Flatten', category: '3D', parameterized: false, fn: variationPreFlatten },
   { id: 'post_rotate_x', label: 'Post Rotate X', category: '3D', parameterized: false, fn: variationPostRotateX },
   { id: 'post_rotate_y', label: 'Post Rotate Y', category: '3D', parameterized: false, fn: variationPostRotateY },
+  { id: 'post_ztranslate', label: 'Post ZTranslate', category: '3D', parameterized: false, fn: variationPostZTranslate },
+  { id: 'post_zscale', label: 'Post ZScale', category: '3D', parameterized: false, fn: variationPostZScale },
+  { id: 'post_flatten', label: 'Post Flatten', category: '3D', parameterized: false, fn: variationPostFlatten },
   { id: 'subflame', label: 'SubFlame', category: 'Blur & Fractal', parameterized: false, fn: variationSubflame },
 ] as const;
 
@@ -1686,16 +2129,35 @@ export const VARIATION_MAP: Record<VariationId, VariationFn> = {
   ztranslate: variationZTranslate,
   zscale: variationZScale,
   zcone: variationZCone,
+  zblur: variationZBlur,
   flatten: variationFlatten,
   hemisphere: variationHemisphere,
+  spherical3d: variationSpherical3d,
   curl3d: variationCurl3d,
   bubble3d: variationBubble3d,
   torus3d: variationTorus3d,
   julian3d: variationJulian3d,
+  juliascope3d: variationJuliascope3d,
+  julia3dz: variationJulia3dz,
+  mandelbulb: variationMandelbulb,
+  menger_sponge: variationMengerSponge,
+  sierpinski3d: variationSierpinski3d,
+  supershape3d: variationSupershape3d,
+  helix3d: variationHelix3d,
+  mobius_strip: variationMobiusStrip,
+  primitives3d: variationPrimitives3d,
   waves2_3d: variationWaves2_3d,
   splits3d: variationSplits3d,
+  pre_rotate_x: variationPreRotateX,
+  pre_rotate_y: variationPreRotateY,
+  pre_ztranslate: variationPreZTranslate,
+  pre_zscale: variationPreZScale,
+  pre_flatten: variationPreFlatten,
   post_rotate_x: variationPostRotateX,
   post_rotate_y: variationPostRotateY,
+  post_ztranslate: variationPostZTranslate,
+  post_zscale: variationPostZScale,
+  post_flatten: variationPostFlatten,
   subflame: variationSubflame,
 };
 
@@ -1764,16 +2226,35 @@ export function createZeroVariationWeights(): VariationWeights {
     ztranslate: 0,
     zscale: 0,
     zcone: 0,
+    zblur: 0,
     flatten: 0,
     hemisphere: 0,
+    spherical3d: 0,
     curl3d: 0,
     bubble3d: 0,
     torus3d: 0,
     julian3d: 0,
+    juliascope3d: 0,
+    julia3dz: 0,
+    mandelbulb: 0,
+    menger_sponge: 0,
+    sierpinski3d: 0,
+    supershape3d: 0,
+    helix3d: 0,
+    mobius_strip: 0,
+    primitives3d: 0,
     waves2_3d: 0,
     splits3d: 0,
+    pre_rotate_x: 0,
+    pre_rotate_y: 0,
+    pre_ztranslate: 0,
+    pre_zscale: 0,
+    pre_flatten: 0,
     post_rotate_x: 0,
     post_rotate_y: 0,
+    post_ztranslate: 0,
+    post_zscale: 0,
+    post_flatten: 0,
     subflame: 0,
   };
 }

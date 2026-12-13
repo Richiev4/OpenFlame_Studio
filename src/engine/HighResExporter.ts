@@ -3,6 +3,7 @@ import type {
   ColoringMode,
   GradientStop,
   PostProcessSettings,
+  SolidShadingSettings,
   ToneMapping,
   Transform,
 } from '../types/flame';
@@ -57,6 +58,8 @@ export interface HighResExportConfig {
   colorScale?: number;
   transparentBackground: boolean;
   postProcess?: PostProcessSettings;
+  shading3D?: SolidShadingSettings;
+  exportZBuffer?: boolean;
   denoiseEnabled?: boolean;
   denoiseStrength?: number;
   filename?: string;
@@ -117,6 +120,9 @@ export class HighResExporter {
         if (config.postProcess) {
           renderer.setPostProcess(config.postProcess);
         }
+        if (config.shading3D) {
+          renderer.setSolidShading(config.shading3D);
+        }
       } catch (err) {
         reject(err instanceof Error ? err : new Error('Failed to initialize exporter'));
         return;
@@ -154,6 +160,60 @@ export class HighResExporter {
           stage: 'encoding',
         });
 
+        const triggerDownload = (blob: Blob, downloadFilename: string) => {
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = downloadFilename;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        };
+
+        const exportDepthAndFinish = () => {
+          if (!config.exportZBuffer) {
+            config.onProgress?.({
+              percent: 100,
+              accumulatedSamples: targetSamples,
+              targetSamples,
+              stage: 'encoding',
+            });
+            resolve({ cancelled: false, filename });
+            return;
+          }
+
+          const depthCanvas = document.createElement('canvas');
+          depthCanvas.width = config.width;
+          depthCanvas.height = config.height;
+          const depthCtx = depthCanvas.getContext('2d');
+          if (depthCtx) {
+            depthCtx.putImageData(renderer.exportZBufferImageData(), 0, 0);
+            const depthFilename = filename.replace(/(\.png)?$/i, '_depth.png');
+            depthCanvas.toBlob((depthBlob) => {
+              if (!this.cancelled && depthBlob) {
+                triggerDownload(depthBlob, depthFilename);
+              }
+              config.onProgress?.({
+                percent: 100,
+                accumulatedSamples: targetSamples,
+                targetSamples,
+                stage: 'encoding',
+              });
+              resolve({ cancelled: false, filename });
+            }, 'image/png');
+            return;
+          }
+
+          config.onProgress?.({
+            percent: 100,
+            accumulatedSamples: targetSamples,
+            targetSamples,
+            stage: 'encoding',
+          });
+          resolve({ cancelled: false, filename });
+        };
+
         canvas.toBlob((blob) => {
           if (this.cancelled) {
             resolve({ cancelled: true, filename });
@@ -164,22 +224,8 @@ export class HighResExporter {
             return;
           }
 
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement('a');
-          link.href = url;
-          link.download = filename;
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-          window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-
-          config.onProgress?.({
-            percent: 100,
-            accumulatedSamples: targetSamples,
-            targetSamples,
-            stage: 'encoding',
-          });
-          resolve({ cancelled: false, filename });
+          triggerDownload(blob, filename);
+          exportDepthAndFinish();
         }, 'image/png');
       };
 
@@ -189,7 +235,8 @@ export class HighResExporter {
           return;
         }
 
-        const shouldDenoise = config.denoiseEnabled ?? true;
+        const isFlameShading = !config.shading3D || config.shading3D.mode === 'flame';
+        const shouldDenoise = (config.denoiseEnabled ?? true) && isFlameShading;
         if (shouldDenoise) {
           const stats = renderer.getStats();
           config.onProgress?.({

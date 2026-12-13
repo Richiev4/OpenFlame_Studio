@@ -37,10 +37,11 @@ type ScriptsViewMode = 'browser' | 'editor';
 
 export type ExecutedScriptSource =
   | { kind: 'builtin'; script: FlameScript }
-  | { kind: 'code'; name: string; code: string };
+  | { kind: 'code'; name: string; code: string; savedId?: string };
 
 interface ScriptsModalProps {
   open: boolean;
+  initialViewMode?: ScriptsViewMode;
   activeFlame: FlamePreset;
   canRevert: boolean;
   lastAppliedScriptName: string | null;
@@ -72,6 +73,7 @@ function mergeCategoryNotes(
 
 export const ScriptsModal: React.FC<ScriptsModalProps> = ({
   open,
+  initialViewMode = 'browser',
   activeFlame,
   canRevert,
   lastAppliedScriptName,
@@ -80,7 +82,7 @@ export const ScriptsModal: React.FC<ScriptsModalProps> = ({
   onPreviewScriptVariations,
   onRevertScript,
 }) => {
-  const [viewMode, setViewMode] = useState<ScriptsViewMode>('browser');
+  const [viewMode, setViewMode] = useState<ScriptsViewMode>(initialViewMode);
   const [customScriptName, setCustomScriptName] = useState<string>('Custom Swirl Fold');
   const [customCode, setCustomCode] = useState<string>(DEFAULT_CUSTOM_SCRIPT);
   const [customError, setCustomError] = useState<string | null>(null);
@@ -95,10 +97,10 @@ export const ScriptsModal: React.FC<ScriptsModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    setViewMode('browser');
+    setViewMode(initialViewMode);
     setCustomError(null);
     setStatusMessage(null);
-  }, [open]);
+  }, [initialViewMode, open]);
 
   useEffect(() => {
     if (!open || viewMode !== 'editor') return;
@@ -217,6 +219,7 @@ export const ScriptsModal: React.FC<ScriptsModalProps> = ({
       kind: 'code',
       name: saved.name,
       code: saved.code,
+      savedId: saved.id,
     });
     setCustomError(null);
     setStatusMessage(

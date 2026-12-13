@@ -1,5 +1,6 @@
 import type {
   AffineMatrix,
+  BokehShape,
   Camera,
   FlamePreset,
   GradientCategoryNote,
@@ -10,6 +11,7 @@ import type {
   SavedScript,
   ScriptCategoryNote,
   ScriptCategoryNotes,
+  SolidShadingSettings,
   SubFlameColorMode,
   SubFlameConfig,
   ToneMapping,
@@ -18,6 +20,7 @@ import type {
   VariationParams,
   VariationWeights,
 } from '../types/flame';
+import { cloneSolidShadingSettings } from './FlameRenderer';
 import { clamp01, GRADIENT_PRESETS, normalizeGradientStops } from './gradient';
 import {
   createDefaultVariationParams,
@@ -32,6 +35,8 @@ const SAVED_GRADIENTS_STORAGE_KEY = 'pyroflame.savedGradients.v1';
 const SAVED_GRADIENT_NOTES_STORAGE_KEY = 'pyroflame.savedGradientNotes.v1';
 const SAVED_SCRIPTS_STORAGE_KEY = 'pyroflame.savedScripts.v1';
 const SAVED_SCRIPT_NOTES_STORAGE_KEY = 'pyroflame.savedScriptNotes.v1';
+const FAVORITE_SCRIPTS_STORAGE_KEY = 'pyroflame.favoriteScripts.v1';
+const RECENT_SCRIPTS_STORAGE_KEY = 'pyroflame.recentScripts.v1';
 const VALID_VARIATION_IDS: readonly VariationId[] = VARIATION_DEFINITIONS.map((v) => v.id);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -114,6 +119,15 @@ function sanitizeVariationParams(raw: unknown): VariationParams {
     flux: pickGroup('flux'),
     torus3d: pickGroup('torus3d'),
     julian3d: pickGroup('julian3d'),
+    juliascope3d: pickGroup('juliascope3d'),
+    julia3dz: pickGroup('julia3dz'),
+    mandelbulb: pickGroup('mandelbulb'),
+    menger_sponge: pickGroup('menger_sponge'),
+    sierpinski3d: pickGroup('sierpinski3d'),
+    supershape3d: pickGroup('supershape3d'),
+    helix3d: pickGroup('helix3d'),
+    mobius_strip: pickGroup('mobius_strip'),
+    primitives3d: pickGroup('primitives3d'),
     waves2_3d: pickGroup('waves2_3d'),
     splits3d: pickGroup('splits3d'),
   };
@@ -138,6 +152,10 @@ function sanitizeSubFlamePresetRaw(raw: unknown): FlamePreset | null {
     });
   }
 
+  const shading3D = isRecord(raw.shading3D)
+    ? cloneSolidShadingSettings(raw.shading3D as Partial<SolidShadingSettings>)
+    : undefined;
+
   return {
     id:
       typeof raw.id === 'string' && raw.id.trim().length > 0
@@ -153,6 +171,7 @@ function sanitizeSubFlamePresetRaw(raw: unknown): FlamePreset | null {
     toneMapping: sanitizeToneMapping(raw.toneMapping),
     gradientStops: sanitizeGradientStops(raw.gradientStops),
     transparentBackground: Boolean(raw.transparentBackground),
+    ...(shading3D ? { shading3D } : {}),
   };
 }
 
@@ -233,6 +252,14 @@ function sanitizeCamera(raw: unknown): Camera {
     typeof raw.camYaw === 'number' && Number.isFinite(raw.camYaw)
       ? Math.max(-180, Math.min(180, raw.camYaw))
       : undefined;
+  const camBank =
+    typeof raw.camBank === 'number' && Number.isFinite(raw.camBank)
+      ? Math.max(-180, Math.min(180, raw.camBank))
+      : undefined;
+  const camZ =
+    typeof raw.camZ === 'number' && Number.isFinite(raw.camZ)
+      ? Math.max(-3, Math.min(3, raw.camZ))
+      : undefined;
   const camPerspective =
     typeof raw.camPerspective === 'number' && Number.isFinite(raw.camPerspective)
       ? Math.max(0, Math.min(1, raw.camPerspective))
@@ -245,6 +272,22 @@ function sanitizeCamera(raw: unknown): Camera {
     typeof raw.camZFocus === 'number' && Number.isFinite(raw.camZFocus)
       ? Math.max(-3, Math.min(3, raw.camZFocus))
       : undefined;
+  const camDOFShape: BokehShape | undefined =
+    raw.camDOFShape === 'circle' ||
+    raw.camDOFShape === 'polygon' ||
+    raw.camDOFShape === 'ring' ||
+    raw.camDOFShape === 'star' ||
+    raw.camDOFShape === 'heart'
+      ? raw.camDOFShape
+      : undefined;
+  const camDOFSides =
+    typeof raw.camDOFSides === 'number' && Number.isFinite(raw.camDOFSides)
+      ? Math.max(3, Math.min(12, Math.round(raw.camDOFSides)))
+      : undefined;
+  const camDOFExponent =
+    typeof raw.camDOFExponent === 'number' && Number.isFinite(raw.camDOFExponent)
+      ? Math.max(0.5, Math.min(4, raw.camDOFExponent))
+      : undefined;
 
   return {
     x: finiteOr(raw.x, 0),
@@ -253,9 +296,14 @@ function sanitizeCamera(raw: unknown): Camera {
     rotation: finiteOr(raw.rotation, 0),
     ...(camPitch !== undefined ? { camPitch } : {}),
     ...(camYaw !== undefined ? { camYaw } : {}),
+    ...(camBank !== undefined ? { camBank } : {}),
+    ...(camZ !== undefined ? { camZ } : {}),
     ...(camPerspective !== undefined ? { camPerspective } : {}),
     ...(camDOF !== undefined ? { camDOF } : {}),
     ...(camZFocus !== undefined ? { camZFocus } : {}),
+    ...(camDOFShape !== undefined ? { camDOFShape } : {}),
+    ...(camDOFSides !== undefined ? { camDOFSides } : {}),
+    ...(camDOFExponent !== undefined ? { camDOFExponent } : {}),
   };
 }
 
@@ -335,6 +383,10 @@ export function sanitizeSavedFlame(raw: unknown): SavedFlame | null {
     }
   }
 
+  const shading3D = isRecord(raw.shading3D)
+    ? cloneSolidShadingSettings(raw.shading3D as Partial<SolidShadingSettings>)
+    : undefined;
+
   return {
     id,
     name,
@@ -344,6 +396,7 @@ export function sanitizeSavedFlame(raw: unknown): SavedFlame | null {
     toneMapping: sanitizeToneMapping(raw.toneMapping),
     gradientStops: sanitizeGradientStops(raw.gradientStops),
     transparentBackground: Boolean(raw.transparentBackground),
+    ...(shading3D ? { shading3D } : {}),
     savedAt,
     thumbnail,
   };
@@ -626,14 +679,26 @@ export function loadSavedScripts(): SavedScript[] {
   }
 }
 
+export const SAVED_SCRIPTS_UPDATED_EVENT = 'pyroflame:saved-scripts-updated';
+
 export function persistSavedScripts(scripts: readonly SavedScript[]): {
   ok: boolean;
   error?: string;
 } {
   try {
     window.localStorage.setItem(SAVED_SCRIPTS_STORAGE_KEY, JSON.stringify(scripts));
+    window.dispatchEvent(
+      new CustomEvent<readonly SavedScript[]>(SAVED_SCRIPTS_UPDATED_EVENT, {
+        detail: scripts,
+      })
+    );
     return { ok: true };
   } catch {
+    window.dispatchEvent(
+      new CustomEvent<readonly SavedScript[]>(SAVED_SCRIPTS_UPDATED_EVENT, {
+        detail: scripts,
+      })
+    );
     return {
       ok: false,
       error:
@@ -684,6 +749,52 @@ export function persistScriptCategoryNotes(notes: ScriptCategoryNotes): {
       error: 'Browser storage is full; script category notes will stay available for this session.',
     };
   }
+}
+
+function loadStringKeyList(storageKey: string, maxItems: number): string[] {
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const entry of parsed) {
+      if (typeof entry !== 'string') continue;
+      const trimmed = entry.trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      result.push(trimmed);
+      if (result.length >= maxItems) break;
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+function persistStringKeyList(storageKey: string, keys: readonly string[]): void {
+  try {
+    window.localStorage.setItem(storageKey, JSON.stringify(keys));
+  } catch {
+    // Ignore storage quota errors for lightweight quick-access lists.
+  }
+}
+
+export function loadFavoriteScriptKeys(): string[] {
+  return loadStringKeyList(FAVORITE_SCRIPTS_STORAGE_KEY, 100);
+}
+
+export function persistFavoriteScriptKeys(keys: readonly string[]): void {
+  persistStringKeyList(FAVORITE_SCRIPTS_STORAGE_KEY, keys);
+}
+
+export function loadRecentScriptKeys(): string[] {
+  return loadStringKeyList(RECENT_SCRIPTS_STORAGE_KEY, 12);
+}
+
+export function persistRecentScriptKeys(keys: readonly string[]): void {
+  persistStringKeyList(RECENT_SCRIPTS_STORAGE_KEY, keys);
 }
 
 export function captureCanvasThumbnail(
@@ -760,6 +871,7 @@ export function exportFlameToJson(flame: FlamePreset): void {
     transforms: flame.transforms,
     finalTransforms: flame.finalTransforms,
     ...(flame.postProcess ? { postProcess: flame.postProcess } : {}),
+    ...(flame.shading3D ? { shading3D: flame.shading3D } : {}),
   };
 
   downloadJsonFile(`${slugifyFilename(flame.name)}.flame.json`, payload);
@@ -787,6 +899,7 @@ export function exportFlameLibraryToJson(flames: readonly SavedFlame[]): void {
       transforms: flame.transforms,
       finalTransforms: flame.finalTransforms,
       ...(flame.postProcess ? { postProcess: flame.postProcess } : {}),
+      ...(flame.shading3D ? { shading3D: flame.shading3D } : {}),
     })),
   };
 

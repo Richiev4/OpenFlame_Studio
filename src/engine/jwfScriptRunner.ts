@@ -39,14 +39,7 @@ const RANDOM_VARIATION_POOL: readonly string[] = VARIATION_DEFINITIONS.filter(
   (def) => def.id !== 'subflame'
 ).map((def) => def.id);
 
-const SKIPPED_3D_ONLY_VARIATIONS = new Set<string>([
-  'post_zscale',
-  'pre_zscale',
-  'post_ztranslate',
-  'pre_ztranslate',
-  'post_flatten',
-  'pre_flatten',
-]);
+const SKIPPED_3D_ONLY_VARIATIONS = new Set<string>();
 
 const JWF_VARIATION_ALIASES: Readonly<Record<string, VariationId>> = {
   linear: 'linear',
@@ -58,21 +51,45 @@ const JWF_VARIATION_ALIASES: Readonly<Record<string, VariationId>> = {
   sinusoidal: 'sinusoidal',
   sinusoidal3d: 'sinusoidal',
   spherical: 'spherical',
-  spherical3d: 'spherical',
+  spherical3d: 'spherical3d',
   sphericaln: 'spherical',
   hemisphere: 'hemisphere',
   ztranslate: 'ztranslate',
   zscale: 'zscale',
   zcone: 'zcone',
+  zblur: 'zblur',
+  pre_rotate_x: 'pre_rotate_x',
+  pre_rotate_y: 'pre_rotate_y',
+  pre_ztranslate: 'pre_ztranslate',
+  pre_zscale: 'pre_zscale',
+  pre_flatten: 'pre_flatten',
+  post_rotate_x: 'post_rotate_x',
+  post_rotate_y: 'post_rotate_y',
+  post_ztranslate: 'post_ztranslate',
+  post_zscale: 'post_zscale',
+  post_flatten: 'post_flatten',
   flatten: 'flatten',
+  torus3d: 'torus3d',
   swirl: 'swirl',
   swirl3: 'swirl',
   swirl3r: 'swirl',
   julia: 'julia',
-  julia3d: 'julia',
-  julia3dz: 'julia',
+  julia3d: 'julia3dz',
+  julia3dz: 'julia3dz',
   juliaq: 'julia',
+  mandelbulb: 'mandelbulb',
+  menger_sponge: 'menger_sponge',
+  menger: 'menger_sponge',
+  sierpinski3d: 'sierpinski3d',
+  sierpinski_3d: 'sierpinski3d',
+  supershape3d: 'supershape3d',
+  supershape: 'supershape3d',
+  helix3d: 'helix3d',
+  helix: 'helix3d',
+  primitives3d: 'primitives3d',
+  primitives_wf: 'primitives3d',
   bubble: 'bubble',
+  bubble3d: 'bubble3d',
   bubble2: 'bubble',
   bubblet3d: 'bubble',
   eyefish: 'eyefish',
@@ -100,7 +117,6 @@ const JWF_VARIATION_ALIASES: Readonly<Record<string, VariationId>> = {
   blur: 'blur',
   blur3d: 'blur',
   radial_blur: 'blur',
-  zblur: 'blur',
   pre_blur: 'blur',
   gaussian: 'gaussian',
   gaussian_blur: 'gaussian',
@@ -130,10 +146,12 @@ const JWF_VARIATION_ALIASES: Readonly<Record<string, VariationId>> = {
   popcorn2_3d: 'popcorn',
   julian: 'julian',
   julian2: 'julian',
+  julian3d: 'julian3d',
   julian3dx: 'julian',
   julian2dc: 'julian',
   juliascope: 'juliascope',
-  juliascope3dc: 'juliascope',
+  juliascope3d: 'juliascope3d',
+  juliascope3dc: 'juliascope3d',
   curl: 'curl',
   curl3d: 'curl3d',
   curl_sp: 'curl',
@@ -141,16 +159,18 @@ const JWF_VARIATION_ALIASES: Readonly<Record<string, VariationId>> = {
   waves2: 'waves2',
   waves2_wf: 'waves2',
   waves2b: 'waves2',
-  waves2_3d: 'waves2',
+  waves2_3d: 'waves2_3d',
   waves3_wf: 'waves2',
   waves4_wf: 'waves2',
   ngon: 'ngon',
   mobius: 'mobius',
   mobius3d: 'mobius',
   mobiusn: 'mobius',
-  mobius_strip: 'mobius',
+  mobius_strip: 'mobius_strip',
+  mobius_strip_3d: 'mobius_strip',
+  mobiusstrip: 'mobius_strip',
   splits: 'splits',
-  splits3d: 'splits',
+  splits3d: 'splits3d',
   pie: 'pie',
   pie3d: 'pie',
   rectangles: 'rectangles',
@@ -192,9 +212,13 @@ const JWF_VARIATION_ALIASES: Readonly<Record<string, VariationId>> = {
 const PARAM_KEY_ALIASES: Readonly<Record<string, string>> = {
   freq_x: 'freqx',
   freq_y: 'freqy',
+  freq_z: 'freqz',
   scale_x: 'scalex',
   scale_y: 'scaley',
+  scale_z: 'scalez',
   cell_size: 'cellsize',
+  major_radius: 'majorRadius',
+  minor_radius: 'minorRadius',
   rea: 're_a',
   ima: 'im_a',
   reb: 're_b',
@@ -1887,6 +1911,8 @@ class JwfFlame {
   private camRoll: number;
   private camPitch = 0;
   private camYaw = 0;
+  private camBank = 0;
+  private camZ = 0;
   private camPerspective = 0;
   private camDOF = 0;
   private camZFocus = 0;
@@ -1916,6 +1942,8 @@ class JwfFlame {
     this.camRoll = (basePreset.camera.rotation * 180) / Math.PI;
     this.camPitch = basePreset.camera.camPitch ?? basePreset.camPitch ?? 0;
     this.camYaw = basePreset.camera.camYaw ?? basePreset.camYaw ?? 0;
+    this.camBank = basePreset.camera.camBank ?? basePreset.camBank ?? 0;
+    this.camZ = basePreset.camera.camZ ?? basePreset.camZ ?? 0;
     this.camPerspective = basePreset.camera.camPerspective ?? basePreset.camPerspective ?? 0;
     this.camDOF = basePreset.camera.camDOF ?? basePreset.camDOF ?? 0;
     this.camZFocus = basePreset.camera.camZFocus ?? basePreset.camZFocus ?? 0;
@@ -2027,11 +2055,13 @@ class JwfFlame {
   setSampleDensity(v: number): void { this.extraProps.sampleDensity = v; }
   setAntialiasAmount(v: number): void { this.extraProps.antialiasAmount = v; }
   setAntialiasRadius(v: number): void { this.extraProps.antialiasRadius = v; }
-  setCamBank(v: number): void { this.extraProps.camBank = v; }
+  getCamBank(): number { return this.camBank; }
+  setCamBank(v: number): void { this.camBank = Number(v) || 0; }
   setCamPosX(v: number): void { this.extraProps.camPosX = v; }
   setCamPosY(v: number): void { this.extraProps.camPosY = v; }
   setCamPosZ(v: number): void { this.extraProps.camPosZ = v; }
-  setCamZ(v: number): void { this.extraProps.camZ = v; }
+  getCamZ(): number { return this.camZ; }
+  setCamZ(v: number): void { this.camZ = Number(v) || 0; }
   setFocusX(v: number): void { this.extraProps.focusX = v; }
   setFocusY(v: number): void { this.extraProps.focusY = v; }
   getFocusZ(): number { return this.camZFocus; }
@@ -2061,6 +2091,8 @@ class JwfFlame {
     copy.camRoll = this.camRoll;
     copy.camPitch = this.camPitch;
     copy.camYaw = this.camYaw;
+    copy.camBank = this.camBank;
+    copy.camZ = this.camZ;
     copy.camPerspective = this.camPerspective;
     copy.camDOF = this.camDOF;
     copy.camZFocus = this.camZFocus;
@@ -2085,6 +2117,8 @@ class JwfFlame {
     this.camRoll = other.camRoll;
     this.camPitch = other.camPitch;
     this.camYaw = other.camYaw;
+    this.camBank = other.camBank;
+    this.camZ = other.camZ;
     this.camPerspective = other.camPerspective;
     this.camDOF = other.camDOF;
     this.camZFocus = other.camZFocus;
@@ -2133,6 +2167,8 @@ class JwfFlame {
 
     const camPitch = clampNum(this.camPitch, -180, 180);
     const camYaw = clampNum(this.camYaw, -180, 180);
+    const camBank = clampNum(this.camBank, -180, 180);
+    const camZ = clampNum(this.camZ, -3, 3);
     const camPerspective = clampNum(this.camPerspective, 0, 1);
     const camDOF = clampNum(this.camDOF, 0, 1);
     const camZFocus = clampNum(this.camZFocus, -3, 3);
@@ -2149,6 +2185,8 @@ class JwfFlame {
         rotation: (this.camRoll * Math.PI) / 180,
         ...(camPitch !== 0 ? { camPitch } : {}),
         ...(camYaw !== 0 ? { camYaw } : {}),
+        ...(camBank !== 0 ? { camBank } : {}),
+        ...(camZ !== 0 ? { camZ } : {}),
         ...(camPerspective !== 0 ? { camPerspective } : {}),
         ...(camDOF !== 0 ? { camDOF } : {}),
         ...(camZFocus !== 0 ? { camZFocus } : {}),

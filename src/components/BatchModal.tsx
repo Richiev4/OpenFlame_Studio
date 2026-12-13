@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Dna, LayoutGrid, RefreshCw, ScrollText, Sparkles, X } from 'lucide-react';
-import { FlameRenderer } from '../engine/FlameRenderer';
+import {
+  DEFAULT_SOLID_SHADING_SETTINGS,
+  FlameRenderer,
+} from '../engine/FlameRenderer';
 import {
   generateScriptVariations,
   type FlameScript,
@@ -177,9 +180,14 @@ export const BatchModal: React.FC<BatchModalProps> = ({
           ...preset.camera,
           camPitch: preset.camera.camPitch ?? preset.camPitch ?? 0,
           camYaw: preset.camera.camYaw ?? preset.camYaw ?? 0,
+          camBank: preset.camera.camBank ?? preset.camBank ?? 0,
+          camZ: preset.camera.camZ ?? preset.camZ ?? 0,
           camPerspective: preset.camera.camPerspective ?? preset.camPerspective ?? 0,
           camDOF: preset.camera.camDOF ?? preset.camDOF ?? 0,
           camZFocus: preset.camera.camZFocus ?? preset.camZFocus ?? 0,
+          camDOFShape: preset.camera.camDOFShape ?? preset.camDOFShape ?? 'circle',
+          camDOFSides: preset.camera.camDOFSides ?? preset.camDOFSides ?? 6,
+          camDOFExponent: preset.camera.camDOFExponent ?? preset.camDOFExponent ?? 2,
         };
         renderer.setTransforms(preset.transforms);
         renderer.setFinalTransforms(preset.finalTransforms);
@@ -189,6 +197,7 @@ export const BatchModal: React.FC<BatchModalProps> = ({
         renderer.setGradientLUT(buildGradientLUT(preset.gradientStops));
         renderer.setToneMapping(preset.toneMapping);
         renderer.setTransparentBackground(false);
+        renderer.setSolidShading(preset.shading3D ?? DEFAULT_SOLID_SHADING_SETTINGS);
         renderer.accumulatePass(SAMPLES_PER_CARD);
         renderer.renderToCanvas();
 

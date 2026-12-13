@@ -27,6 +27,10 @@ import { ImportFlameModal } from './components/ImportFlameModal';
 import { RandomFlameStrip } from './components/RandomFlameStrip';
 import { SaveBeforeSwitchModal } from './components/SaveBeforeSwitchModal';
 import { SavedFlamesModal } from './components/SavedFlamesModal';
+import {
+  getBuiltInScriptKey,
+  getSavedScriptKey,
+} from './components/QuickScriptMenu';
 import { ScriptsModal, type ExecutedScriptSource } from './components/ScriptsModal';
 import { SnapshotHistoryModal } from './components/SnapshotHistoryModal';
 import { TopBar } from './components/TopBar';
@@ -38,12 +42,18 @@ import {
   type ViewportSizerValue,
 } from './components/ViewportSizer';
 import {
+  cloneSolidShadingSettings,
   DEFAULT_DENOISE_STRENGTH,
   DEFAULT_TARGET_SAMPLES,
   FlameRenderer,
   screenToWorld,
 } from './engine/FlameRenderer';
-import { runCustomFlameScript, type FlameScript } from './engine/flameScripts';
+import {
+  BUILT_IN_SCRIPTS,
+  runCustomFlameScript,
+  savedScriptToFlameScript,
+  type FlameScript,
+} from './engine/flameScripts';
 import { serializeFlameXml } from './engine/flameXml';
 import {
   applySymmetry,
@@ -69,9 +79,15 @@ import {
   captureCanvasThumbnail,
   exportFlameLibraryToJson,
   exportFlameToJson,
+  loadFavoriteScriptKeys,
+  loadRecentScriptKeys,
   loadSavedFlames,
+  loadSavedScripts,
   parseFlameImportJson,
+  persistFavoriteScriptKeys,
+  persistRecentScriptKeys,
   persistSavedFlames,
+  SAVED_SCRIPTS_UPDATED_EVENT,
   slugifyFilename,
 } from './engine/storage';
 import {
@@ -95,6 +111,8 @@ import type {
   PostProcessSettings,
   RenderStats,
   SavedFlame,
+  SavedScript,
+  SolidShadingSettings,
   SubFlameConfig,
   ToneMapping,
   Transform,
@@ -114,6 +132,12 @@ interface RotateSession {
   centerX: number;
   centerY: number;
   startAngle: number;
+  initialCamera: Camera;
+}
+
+interface OrbitSession {
+  startX: number;
+  startY: number;
   initialCamera: Camera;
 }
 
@@ -171,6 +195,7 @@ function serializeFlameState(state: {
   colorScale: number;
   transparentBackground: boolean;
   postProcess: PostProcessSettings;
+  shading3D: SolidShadingSettings;
 }): string {
   return JSON.stringify(state);
 }
@@ -200,6 +225,9 @@ export default function App() {
   );
   const [postProcess, setPostProcess] = useState<PostProcessSettings>(() =>
     clonePostProcessSettings(initialPreset.postProcess)
+  );
+  const [shading3D, setShading3D] = useState<SolidShadingSettings>(() =>
+    cloneSolidShadingSettings(initialPreset.shading3D)
   );
   const [showTriangles, setShowTriangles] = useState<boolean>(true);
   const [showRandomStrip, setShowRandomStrip] = useState<boolean>(true);
@@ -236,8 +264,11 @@ export default function App() {
   const [denoiseStrength, setDenoiseStrength] = useState<number>(DEFAULT_DENOISE_STRENGTH);
   const [spacePressed, setSpacePressed] = useState<boolean>(false);
   const [ctrlPressed, setCtrlPressed] = useState<boolean>(false);
+  const [altPressed, setAltPressed] = useState<boolean>(false);
   const [isPanning, setIsPanning] = useState<boolean>(false);
   const [isRotating, setIsRotating] = useState<boolean>(false);
+  const [isOrbiting, setIsOrbiting] = useState<boolean>(false);
+  const [exportZBuffer, setExportZBuffer] = useState<boolean>(false);
 
   const [exportModalOpen, setExportModalOpen] = useState<boolean>(false);
   const [exportResolutionId, setExportResolutionId] = useState<string>(
@@ -263,6 +294,15 @@ export default function App() {
   const [mutateBaseFlame, setMutateBaseFlame] = useState<FlamePreset | undefined>(undefined);
   const [previewScript, setPreviewScript] = useState<FlameScript | undefined>(undefined);
   const [scriptsModalOpen, setScriptsModalOpen] = useState<boolean>(false);
+  const [scriptsModalInitialMode, setScriptsModalInitialMode] = useState<'browser' | 'editor'>('browser');
+  const [quickScriptsOpen, setQuickScriptsOpen] = useState<boolean>(false);
+  const [savedScripts, setSavedScripts] = useState<SavedScript[]>(() => loadSavedScripts());
+  const [favoriteScriptKeys, setFavoriteScriptKeys] = useState<string[]>(() =>
+    loadFavoriteScriptKeys()
+  );
+  const [recentScriptKeys, setRecentScriptKeys] = useState<string[]>(() =>
+    loadRecentScriptKeys()
+  );
   const [preScriptSnapshot, setPreScriptSnapshot] = useState<FlamePreset | null>(null);
   const [lastAppliedScriptName, setLastAppliedScriptName] = useState<string | null>(null);
   const [lastExecutedScript, setLastExecutedScript] = useState<ExecutedScriptSource | null>(null);
@@ -274,6 +314,10 @@ export default function App() {
   const [snapshots, setSnapshots] = useState<FlameSnapshot[]>([]);
   const [activeSnapshotId, setActiveSnapshotId] = useState<string | null>(null);
   const [snapshotModalOpen, setSnapshotModalOpen] = useState<boolean>(false);
+  const [lastSavedOrigin, setLastSavedOrigin] = useState<{
+    sourceId: string;
+    seq: number;
+  } | null>(null);
 
   const gradientLUT = useMemo(() => buildGradientLUT(gradientStops), [gradientStops]);
   const targetAspectRatio = useMemo(
@@ -299,6 +343,7 @@ export default function App() {
   transformsRef.current = transforms;
   const panRef = useRef<PanSession | null>(null);
   const rotateRef = useRef<RotateSession | null>(null);
+  const orbitRef = useRef<OrbitSession | null>(null);
   const exporterRef = useRef<HighResExporter | null>(null);
   const quickSaveTimerRef = useRef<number | null>(null);
   const canvasSnapshotTimerRef = useRef<number | null>(null);
@@ -315,6 +360,7 @@ export default function App() {
       colorScale,
       transparentBackground,
       postProcess,
+      shading3D,
     });
   }
 
@@ -355,6 +401,7 @@ export default function App() {
     renderer.setToneMapping(initialPreset.toneMapping);
     renderer.setTransparentBackground(initialPreset.transparentBackground);
     renderer.setPostProcess(clonePostProcessSettings(initialPreset.postProcess));
+    renderer.setSolidShading(cloneSolidShadingSettings(initialPreset.shading3D));
 
     let rafId = 0;
     let lastHudUpdate = 0;
@@ -517,6 +564,10 @@ export default function App() {
   }, [postProcess]);
 
   useEffect(() => {
+    rendererRef.current?.setSolidShading(shading3D);
+  }, [shading3D]);
+
+  useEffect(() => {
     rendererRef.current?.setDenoiseEnabled(denoiseEnabled);
   }, [denoiseEnabled]);
 
@@ -558,6 +609,10 @@ export default function App() {
         setCtrlPressed(true);
         return;
       }
+      if (e.key === 'Alt') {
+        setAltPressed(true);
+        return;
+      }
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       const isEditingText =
@@ -565,6 +620,12 @@ export default function App() {
         tag === 'TEXTAREA' ||
         tag === 'SELECT' ||
         Boolean(target?.isContentEditable);
+
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setQuickScriptsOpen((prev) => !prev);
+        return;
+      }
 
       if ((e.key === 'F1' || (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey)) && !isEditingText) {
         e.preventDefault();
@@ -582,6 +643,10 @@ export default function App() {
         setCtrlPressed(false);
         return;
       }
+      if (e.key === 'Alt') {
+        setAltPressed(false);
+        return;
+      }
       if (e.code === 'Space') {
         setSpacePressed(false);
       }
@@ -589,10 +654,13 @@ export default function App() {
     const onBlur = () => {
       setSpacePressed(false);
       setCtrlPressed(false);
+      setAltPressed(false);
       setIsPanning(false);
       setIsRotating(false);
+      setIsOrbiting(false);
       panRef.current = null;
       rotateRef.current = null;
+      orbitRef.current = null;
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -617,6 +685,7 @@ export default function App() {
         colorScale,
         transparentBackground,
         postProcess,
+        shading3D,
       }),
     [
       camera,
@@ -625,6 +694,7 @@ export default function App() {
       finalTransforms,
       gradientStops,
       postProcess,
+      shading3D,
       toneMapping,
       transforms,
       transparentBackground,
@@ -636,6 +706,7 @@ export default function App() {
     const nextColoringMode = cloned.coloringMode ?? 'ifs';
     const nextColorScale = cloned.colorScale ?? 1.0;
     const clonedPostProcess = clonePostProcessSettings(cloned.postProcess);
+    const clonedShading3D = cloneSolidShadingSettings(cloned.shading3D);
     baselineSignatureRef.current = serializeFlameState({
       transforms: cloned.transforms,
       finalTransforms: cloned.finalTransforms,
@@ -646,6 +717,7 @@ export default function App() {
       colorScale: nextColorScale,
       transparentBackground: cloned.transparentBackground,
       postProcess: clonedPostProcess,
+      shading3D: clonedShading3D,
     });
     setActivePresetId(cloned.id);
     setCustomFlameName(cloned.name);
@@ -662,6 +734,7 @@ export default function App() {
     setColorScale(nextColorScale);
     setTransparentBackground(cloned.transparentBackground);
     setPostProcess(clonedPostProcess);
+    setShading3D(clonedShading3D);
     setTriangleEditMode('pre');
     setPreScriptSnapshot(null);
     setLastAppliedScriptName(null);
@@ -720,6 +793,7 @@ export default function App() {
         colorScale,
         transparentBackground,
         postProcess: clonePostProcessSettings(postProcess),
+        shading3D: cloneSolidShadingSettings(shading3D),
       });
       return {
         ...cloned,
@@ -734,6 +808,7 @@ export default function App() {
       finalTransforms,
       gradientStops,
       postProcess,
+      shading3D,
       toneMapping,
       transforms,
       transparentBackground,
@@ -753,6 +828,7 @@ export default function App() {
       colorScale,
       transparentBackground,
       postProcess,
+      shading3D,
     }),
     [
       activeFlameName,
@@ -763,6 +839,7 @@ export default function App() {
       finalTransforms,
       gradientStops,
       postProcess,
+      shading3D,
       toneMapping,
       transforms,
       transparentBackground,
@@ -774,12 +851,14 @@ export default function App() {
     return {
       ...cloned,
       postProcess: clonePostProcessSettings(currentActiveFlame.postProcess),
+      shading3D: cloneSolidShadingSettings(currentActiveFlame.shading3D),
     };
   }, [currentActiveFlame]);
 
   const applyFlameInPlace = useCallback((nextFlame: FlamePreset) => {
     const cloned = clonePreset(nextFlame);
     const clonedPostProcess = clonePostProcessSettings(nextFlame.postProcess);
+    const clonedShading3D = cloneSolidShadingSettings(nextFlame.shading3D);
     setCustomFlameName(cloned.name);
     setBaselineFlameName(cloned.name);
     setTransforms(cloned.transforms);
@@ -793,6 +872,7 @@ export default function App() {
     setColorScale(cloned.colorScale ?? 1.0);
     setTransparentBackground(cloned.transparentBackground);
     setPostProcess(clonedPostProcess);
+    setShading3D(clonedShading3D);
     setTriangleEditMode('pre');
   }, []);
 
@@ -873,9 +953,55 @@ export default function App() {
       colorScale: activeSnap.flame.colorScale ?? 1.0,
       transparentBackground: activeSnap.flame.transparentBackground,
       postProcess: clonePostProcessSettings(activeSnap.flame.postProcess),
+      shading3D: cloneSolidShadingSettings(activeSnap.flame.shading3D),
     });
     return snapSig !== getCurrentFlameSignature();
   }, [activeSnapshotId, getCurrentFlameSignature, snapshots]);
+
+  useEffect(() => {
+    const handleSavedScriptsUpdated = (e: Event) => {
+      const customEvent = e as CustomEvent<readonly SavedScript[]>;
+      if (Array.isArray(customEvent.detail)) {
+        setSavedScripts([...customEvent.detail]);
+      } else {
+        setSavedScripts(loadSavedScripts());
+      }
+    };
+
+    window.addEventListener(SAVED_SCRIPTS_UPDATED_EVENT, handleSavedScriptsUpdated);
+    return () => {
+      window.removeEventListener(SAVED_SCRIPTS_UPDATED_EVENT, handleSavedScriptsUpdated);
+    };
+  }, []);
+
+  const recordRecentScript = useCallback((scriptSource?: ExecutedScriptSource) => {
+    if (!scriptSource) return;
+    const key =
+      scriptSource.kind === 'builtin'
+        ? BUILT_IN_SCRIPTS.some((s) => s.id === scriptSource.script.id)
+          ? getBuiltInScriptKey(scriptSource.script.id)
+          : getSavedScriptKey(scriptSource.script.id)
+        : scriptSource.savedId
+          ? getSavedScriptKey(scriptSource.savedId)
+          : null;
+    if (!key) return;
+    setRecentScriptKeys((prev) => {
+      const next = [key, ...prev.filter((item) => item !== key)].slice(0, 12);
+      persistRecentScriptKeys(next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleFavoriteScript = useCallback((scriptKey: string) => {
+    setFavoriteScriptKeys((prev) => {
+      const exists = prev.includes(scriptKey);
+      const next = exists
+        ? prev.filter((item) => item !== scriptKey)
+        : [scriptKey, ...prev].slice(0, 100);
+      persistFavoriteScriptKeys(next);
+      return next;
+    });
+  }, []);
 
   const handleApplyScriptResult = useCallback(
     (
@@ -887,12 +1013,54 @@ export default function App() {
       setLastAppliedScriptName(scriptName);
       if (scriptSource) {
         setLastExecutedScript(scriptSource);
+        recordRecentScript(scriptSource);
       }
       setScriptRerunError(null);
       applyFlameInPlace(nextFlame);
     },
-    [applyFlameInPlace, cloneCurrentActiveFlame]
+    [applyFlameInPlace, cloneCurrentActiveFlame, recordRecentScript]
   );
+
+  const handleRunQuickBuiltInScript = useCallback(
+    (script: FlameScript) => {
+      try {
+        const transformed = script.apply(currentActiveFlame);
+        handleApplyScriptResult(transformed, script.name, { kind: 'builtin', script });
+      } catch (err) {
+        setScriptRerunError(
+          err instanceof Error ? err.message : `Failed to run "${script.name}".`
+        );
+      }
+    },
+    [currentActiveFlame, handleApplyScriptResult]
+  );
+
+  const handleRunQuickSavedScript = useCallback(
+    (saved: SavedScript): { ok: boolean; error?: string } => {
+      const result = runCustomFlameScript(saved.code, currentActiveFlame);
+      if (result.error || !result.flame) {
+        return { ok: false, error: result.error ?? `Failed to run "${saved.name}".` };
+      }
+      handleApplyScriptResult(result.flame, saved.name, {
+        kind: 'code',
+        name: saved.name,
+        code: saved.code,
+        savedId: saved.id,
+      });
+      return { ok: true };
+    },
+    [currentActiveFlame, handleApplyScriptResult]
+  );
+
+  const handleOpenScriptsBrowser = useCallback(() => {
+    setScriptsModalInitialMode('browser');
+    setScriptsModalOpen(true);
+  }, []);
+
+  const handleOpenScriptsEditor = useCallback(() => {
+    setScriptsModalInitialMode('editor');
+    setScriptsModalOpen(true);
+  }, []);
 
   const handleRevertScript = useCallback(() => {
     if (!preScriptSnapshot) return;
@@ -947,9 +1115,17 @@ export default function App() {
       setPreviewScript(script);
       setBatchModalMode('script');
       setScriptsModalOpen(false);
+      setQuickScriptsOpen(false);
       setBatchModalOpen(true);
     },
     [cloneCurrentActiveFlame]
+  );
+
+  const handlePreviewQuickSavedScript = useCallback(
+    (saved: SavedScript) => {
+      handlePreviewScriptVariations(savedScriptToFlameScript(saved));
+    },
+    [handlePreviewScriptVariations]
   );
 
   const handleSelectBatchFlame = useCallback(
@@ -975,6 +1151,7 @@ export default function App() {
 
   const handleSaveNewFlame = useCallback(
     (name: string): boolean => {
+      const originId = activePresetId;
       const id = `saved-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const entry = buildCurrentFlameSnapshot(id, name);
       const ok = commitSavedFlames([entry, ...savedFlames]);
@@ -982,9 +1159,61 @@ export default function App() {
       setCustomFlameName(entry.name);
       setBaselineFlameName(entry.name);
       baselineSignatureRef.current = getCurrentFlameSignature();
+      if (ok) {
+        setLastSavedOrigin((prev) => ({
+          sourceId: originId,
+          seq: (prev?.seq ?? 0) + 1,
+        }));
+      }
       return ok;
     },
-    [buildCurrentFlameSnapshot, commitSavedFlames, getCurrentFlameSignature, savedFlames]
+    [
+      activePresetId,
+      buildCurrentFlameSnapshot,
+      commitSavedFlames,
+      getCurrentFlameSignature,
+      savedFlames,
+    ]
+  );
+
+  const handleSaveStripFlames = useCallback(
+    (
+      items: Array<{
+        preset: FlamePreset;
+        name: string;
+        thumbnail: string | null;
+      }>
+    ): boolean => {
+      if (items.length === 0) return true;
+      const now = Date.now();
+      const newSaved: SavedFlame[] = items.map((item, idx) => {
+        const cloned = clonePreset({
+          ...item.preset,
+          id: `saved-${now}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+          name: item.name.trim() || item.preset.name || 'Custom Flame',
+          postProcess: clonePostProcessSettings(item.preset.postProcess),
+          shading3D: cloneSolidShadingSettings(item.preset.shading3D),
+        });
+        return {
+          ...cloned,
+          savedAt: now,
+          thumbnail: item.thumbnail ?? undefined,
+        };
+      });
+      const ok = commitSavedFlames([...newSaved, ...savedFlames]);
+      if (!ok) return false;
+
+      const activeIdx = items.findIndex((item) => item.preset.id === activePresetId);
+      if (activeIdx !== -1) {
+        const savedActive = newSaved[activeIdx];
+        setActivePresetId(savedActive.id);
+        setCustomFlameName(savedActive.name);
+        setBaselineFlameName(savedActive.name);
+        baselineSignatureRef.current = getCurrentFlameSignature();
+      }
+      return true;
+    },
+    [activePresetId, commitSavedFlames, getCurrentFlameSignature, savedFlames]
   );
 
   const handleOverwriteSavedFlame = useCallback(
@@ -1067,6 +1296,7 @@ export default function App() {
         colorScale,
         transparentBackground,
         postProcess: clonePostProcessSettings(postProcess),
+        shading3D: cloneSolidShadingSettings(shading3D),
       });
     },
     [
@@ -1078,6 +1308,7 @@ export default function App() {
       finalTransforms,
       gradientStops,
       postProcess,
+      shading3D,
       toneMapping,
       transforms,
       transparentBackground,
@@ -1190,10 +1421,23 @@ export default function App() {
       ...prev,
       camPitch: 0,
       camYaw: 0,
+      camBank: 0,
+      camZ: 0,
       camPerspective: 0,
       camDOF: 0,
       camZFocus: 0,
+      camDOFShape: 'circle',
+      camDOFSides: 6,
+      camDOFExponent: 2,
     }));
+  }, []);
+
+  const handleUpdateShading3D = useCallback((patch: Partial<SolidShadingSettings>) => {
+    setShading3D((prev) => cloneSolidShadingSettings({ ...prev, ...patch }));
+  }, []);
+
+  const handleResetShading3D = useCallback(() => {
+    setShading3D(cloneSolidShadingSettings());
   }, []);
 
   const handleAddTransform = useCallback(() => {
@@ -1579,6 +1823,8 @@ export default function App() {
         colorScale,
         transparentBackground,
         postProcess,
+        shading3D,
+        exportZBuffer,
         denoiseEnabled,
         denoiseStrength,
         filename: `${slugifyFilename(activeFlameName)}-${resolution.width}x${resolution.height}.png`,
@@ -1606,10 +1852,12 @@ export default function App() {
     denoiseEnabled,
     denoiseStrength,
     exportResolutionId,
+    exportZBuffer,
     finalTransforms,
     gradientStops,
     postProcess,
     resolveExportTargetSamples,
+    shading3D,
     toneMapping,
     transforms,
     transparentBackground,
@@ -1662,6 +1910,24 @@ export default function App() {
 
   const handleViewportPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
+      const isAltOrbit =
+        (altPressed || e.altKey) &&
+        e.button === 0 &&
+        !spacePressed &&
+        !ctrlPressed &&
+        !e.ctrlKey;
+      if (isAltOrbit) {
+        e.preventDefault();
+        orbitRef.current = {
+          startX: e.clientX,
+          startY: e.clientY,
+          initialCamera: { ...camera },
+        };
+        setIsOrbiting(true);
+        e.currentTarget.setPointerCapture(e.pointerId);
+        return;
+      }
+
       const isCtrlRotate = (ctrlPressed || e.ctrlKey) && e.button === 0 && !spacePressed;
       if (isCtrlRotate) {
         e.preventDefault();
@@ -1693,11 +1959,34 @@ export default function App() {
       setIsPanning(true);
       e.currentTarget.setPointerCapture(e.pointerId);
     },
-    [camera, ctrlPressed, spacePressed]
+    [altPressed, camera, ctrlPressed, spacePressed]
   );
 
   const handleViewportPointerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
+      const orbit = orbitRef.current;
+      if (orbit) {
+        const dx = e.clientX - orbit.startX;
+        const dy = e.clientY - orbit.startY;
+        const baseYaw = orbit.initialCamera.camYaw ?? 0;
+        const basePitch = orbit.initialCamera.camPitch ?? 0;
+        let nextYaw = normalizeDegrees(baseYaw + dx * 0.35);
+        let nextPitch = Math.max(-180, Math.min(180, basePitch + dy * 0.35));
+        if (e.shiftKey) {
+          nextYaw = normalizeDegrees(Math.round(nextYaw / 15) * 15);
+          nextPitch = Math.max(-180, Math.min(180, Math.round(nextPitch / 15) * 15));
+        } else {
+          nextYaw = Math.round(nextYaw * 10) / 10;
+          nextPitch = Math.round(nextPitch * 10) / 10;
+        }
+        setCamera({
+          ...orbit.initialCamera,
+          camYaw: Object.is(nextYaw, -0) ? 0 : nextYaw,
+          camPitch: Object.is(nextPitch, -0) ? 0 : nextPitch,
+        });
+        return;
+      }
+
       const rot = rotateRef.current;
       if (rot) {
         const dx = e.clientX - rot.centerX;
@@ -1743,14 +2032,16 @@ export default function App() {
   );
 
   const handleViewportPointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    if (!panRef.current && !rotateRef.current) return;
+    if (!panRef.current && !rotateRef.current && !orbitRef.current) return;
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
     panRef.current = null;
     rotateRef.current = null;
+    orbitRef.current = null;
     setIsPanning(false);
     setIsRotating(false);
+    setIsOrbiting(false);
   }, []);
 
   return (
@@ -1772,7 +2063,18 @@ export default function App() {
         onGenerateFlame={handleGenerateFlame}
         onOpenBatchModal={handleOpenRandomBatch}
         onOpenMutateModal={handleOpenMutateBatch}
-        onOpenScriptsModal={() => setScriptsModalOpen(true)}
+        onOpenScriptsModal={handleOpenScriptsBrowser}
+        onOpenScriptsEditor={handleOpenScriptsEditor}
+        quickScriptsOpen={quickScriptsOpen}
+        onQuickScriptsOpenChange={setQuickScriptsOpen}
+        savedScripts={savedScripts}
+        favoriteScriptKeys={favoriteScriptKeys}
+        recentScriptKeys={recentScriptKeys}
+        onRunBuiltInScript={handleRunQuickBuiltInScript}
+        onPreviewBuiltInScript={handlePreviewScriptVariations}
+        onRunSavedScript={handleRunQuickSavedScript}
+        onPreviewSavedScript={handlePreviewQuickSavedScript}
+        onToggleFavoriteScript={handleToggleFavoriteScript}
         canRevertScript={preScriptSnapshot !== null}
         lastAppliedScriptName={lastAppliedScriptName}
         onRevertScript={handleRevertScript}
@@ -1805,7 +2107,11 @@ export default function App() {
         {showRandomStrip && (
           <RandomFlameStrip
             activeFlameId={activePresetId}
-            onLoadFlame={requestFlameSwitch}
+            activeFlame={currentActiveFlame}
+            hasUnsavedChanges={hasUnsavedChanges}
+            savedOriginSignal={lastSavedOrigin}
+            onLoadFlame={applyFlamePreset}
+            onSaveFlames={handleSaveStripFlames}
           />
         )}
 
@@ -1823,9 +2129,9 @@ export default function App() {
             if (e.button === 1) e.preventDefault();
           }}
           className={`flex-1 relative overflow-hidden flex items-center justify-center select-none bg-[#050608] ${
-            isPanning || isRotating
+            isPanning || isRotating || isOrbiting
               ? 'cursor-grabbing'
-              : spacePressed || ctrlPressed
+              : spacePressed || ctrlPressed || altPressed
                 ? 'cursor-grab'
                 : 'cursor-crosshair'
           }`}
@@ -1881,7 +2187,14 @@ export default function App() {
               scaleWidth={scaleRefWidth}
               scaleHeight={scaleRefHeight}
               visible={showTriangles}
-              disabled={spacePressed || isPanning || ctrlPressed || isRotating}
+              disabled={
+                spacePressed ||
+                isPanning ||
+                ctrlPressed ||
+                isRotating ||
+                altPressed ||
+                isOrbiting
+              }
               editMode={triangleEditMode}
               viewMode={triangleViewMode}
               onSelectTransform={setSelectedTransformId}
@@ -2131,7 +2444,7 @@ export default function App() {
                 </div>
               )}
               <div className="text-[10px] font-sans text-slate-500 truncate">
-                Scroll to zoom · Space+Drag or Middle-Click to pan · Ctrl+Drag to rotate (Shift snaps 15°)
+                Scroll to zoom · Space+Drag pan · Ctrl+Drag rotate · Alt+Drag orbit 3D (Shift snaps 15°)
               </div>
             </div>
 
@@ -2259,6 +2572,9 @@ export default function App() {
           onResetPostTransform={handleResetPostTransform}
           onUpdateCamera={handleUpdateCamera}
           onResetCamera3D={handleResetCamera3D}
+          shading3D={shading3D}
+          onUpdateShading3D={handleUpdateShading3D}
+          onResetShading3D={handleResetShading3D}
           onUpdateToneMapping={handleUpdateToneMapping}
           onUpdatePostProcess={handleUpdatePostProcess}
           onResetPostProcess={handleResetPostProcess}
@@ -2438,6 +2754,38 @@ export default function App() {
                 </button>
               </div>
 
+              <div className="pt-2 border-t border-[#1e2430] flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-medium text-slate-300">
+                    Export Z-Buffer Depth Map
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    Also download 8-bit grayscale depth pass (_depth.png)
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  disabled={isExporting}
+                  aria-checked={exportZBuffer}
+                  aria-label="Export Z-Buffer Depth Map"
+                  onClick={() => setExportZBuffer((v) => !v)}
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 disabled:pointer-events-none ${
+                    exportZBuffer
+                      ? 'bg-amber-500/25 border-amber-500/60'
+                      : 'bg-[#141821] border-[#2a3242]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 rounded-full transition-transform ${
+                      exportZBuffer
+                        ? 'translate-x-4 bg-amber-400'
+                        : 'translate-x-0.5 bg-slate-500'
+                    }`}
+                  />
+                </button>
+              </div>
+
               {isExporting && exportProgress && (
                 <div className="p-3 bg-[#141821] border border-[#252c3b] rounded space-y-2">
                   <div className="flex items-center justify-between text-xs">
@@ -2545,6 +2893,7 @@ export default function App() {
       />
       <ScriptsModal
         open={scriptsModalOpen}
+        initialViewMode={scriptsModalInitialMode}
         activeFlame={currentActiveFlame}
         canRevert={preScriptSnapshot !== null}
         lastAppliedScriptName={lastAppliedScriptName}

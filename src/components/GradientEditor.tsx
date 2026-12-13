@@ -12,8 +12,6 @@ import {
   Minimize2,
   Pin,
   Plus,
-  RotateCcw,
-  RotateCw,
   Save,
   Shuffle,
   Trash2,
@@ -83,11 +81,14 @@ export const GradientEditor: React.FC<GradientEditorProps> = ({ stops, onChange 
   const [importNotice, setImportNotice] = useState<string | null>(null);
   const [isBrowserOpen, setIsBrowserOpen] = useState<boolean>(false);
   const [browserInitialCategory, setBrowserInitialCategory] = useState<string | null>(null);
+  const [rotateOffset, setRotateOffset] = useState<number>(0);
   const compactBarRef = useRef<HTMLDivElement | null>(null);
   const expandedBarRef = useRef<HTMLDivElement | null>(null);
   const mapFileInputRef = useRef<HTMLInputElement | null>(null);
   const mapFolderInputRef = useRef<HTMLInputElement | null>(null);
   const resampleSourceRef = useRef<readonly GradientStop[] | null>(null);
+  const rotateSourceRef = useRef<{ stops: GradientStop[]; selectedIndex: number } | null>(null);
+  const lastRotatedStopsRef = useRef<GradientStop[] | null>(null);
   const cancelStopCountDraftRef = useRef<boolean>(false);
 
   const safeSelectedIndex =
@@ -137,6 +138,23 @@ export const GradientEditor: React.FC<GradientEditorProps> = ({ stops, onChange 
     resampleSourceRef.current = null;
   };
 
+  const clearRotateSource = () => {
+    rotateSourceRef.current = null;
+    lastRotatedStopsRef.current = null;
+    setRotateOffset(0);
+  };
+
+  useEffect(() => {
+    if (
+      lastRotatedStopsRef.current !== null &&
+      !gradientStopsMatch(stops, lastRotatedStopsRef.current)
+    ) {
+      rotateSourceRef.current = null;
+      lastRotatedStopsRef.current = null;
+      setRotateOffset(0);
+    }
+  }, [stops]);
+
   const getActiveBar = (expandedMode: boolean): HTMLDivElement | null =>
     expandedMode ? expandedBarRef.current : compactBarRef.current;
 
@@ -168,6 +186,7 @@ export const GradientEditor: React.FC<GradientEditorProps> = ({ stops, onChange 
   ) => {
     if (e.button !== 0) return;
     clearResampleSource();
+    clearRotateSource();
     const position = computePositionFromClientX(e.clientX, expandedMode);
 
     if (stops.length >= MAX_GRADIENT_STOPS) {
@@ -191,6 +210,7 @@ export const GradientEditor: React.FC<GradientEditorProps> = ({ stops, onChange 
   const handleRemoveStop = (index: number) => {
     if (stops.length <= MIN_GRADIENT_STOPS) return;
     clearResampleSource();
+    clearRotateSource();
     const nextStops = stops.filter((_, i) => i !== index);
     onChange(normalizeGradientStops(nextStops));
     setSelectedIndex((curr) => {
@@ -206,6 +226,7 @@ export const GradientEditor: React.FC<GradientEditorProps> = ({ stops, onChange 
     e.stopPropagation();
     if (e.button !== 0) return;
     clearResampleSource();
+    clearRotateSource();
     setSelectedIndex(index);
     setDraggingIndex(index);
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -259,6 +280,7 @@ export const GradientEditor: React.FC<GradientEditorProps> = ({ stops, onChange 
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault();
       clearResampleSource();
+      clearRotateSource();
       const delta = (e.shiftKey ? 0.05 : 0.01) * (e.key === 'ArrowRight' ? 1 : -1);
       const nextPos = Number(clamp01(stops[index].position + delta).toFixed(4));
       const tagged = stops.map((s, i) => ({
@@ -277,6 +299,7 @@ export const GradientEditor: React.FC<GradientEditorProps> = ({ stops, onChange 
   const handleUpdateSelectedColor = (color: string) => {
     if (safeSelectedIndex < 0) return;
     clearResampleSource();
+    clearRotateSource();
     onChange(
       stops.map((stop, i) => (i === safeSelectedIndex ? { ...stop, color } : stop))
     );
@@ -285,6 +308,7 @@ export const GradientEditor: React.FC<GradientEditorProps> = ({ stops, onChange 
   const handleUpdateSelectedPosition = (nextPos: number) => {
     if (safeSelectedIndex < 0) return;
     clearResampleSource();
+    clearRotateSource();
     const clamped = Number(clamp01(nextPos).toFixed(4));
     const tagged = stops.map((s, i) => ({
       stop: i === safeSelectedIndex ? { ...s, position: clamped } : s,
@@ -299,12 +323,14 @@ export const GradientEditor: React.FC<GradientEditorProps> = ({ stops, onChange 
   };
 
   const handleStopCountSliderStart = () => {
+    clearRotateSource();
     if (!resampleSourceRef.current) {
       resampleSourceRef.current = cloneGradientStops(stops);
     }
   };
 
   const handleStopCountChange = (rawCount: number) => {
+    clearRotateSource();
     const clamped = Math.max(
       MIN_GRADIENT_STOPS,
       Math.min(MAX_GRADIENT_STOPS, Math.round(rawCount))
@@ -350,6 +376,7 @@ export const GradientEditor: React.FC<GradientEditorProps> = ({ stops, onChange 
       const preset = GRADIENT_PRESETS.find((p) => p.id === presetId);
       if (!preset) return;
       clearResampleSource();
+      clearRotateSource();
       const incoming = cloneGradientStops(preset.stops);
       if (keepPoints) {
         onChange(applyColorsToStops(stops, incoming));
@@ -365,6 +392,7 @@ export const GradientEditor: React.FC<GradientEditorProps> = ({ stops, onChange 
       const saved = savedGradients.find((g) => g.id === savedId);
       if (!saved) return;
       clearResampleSource();
+      clearRotateSource();
       const incoming = cloneGradientStops(saved.stops);
       if (keepPoints) {
         onChange(applyColorsToStops(stops, incoming));
@@ -425,6 +453,7 @@ export const GradientEditor: React.FC<GradientEditorProps> = ({ stops, onChange 
     }
 
     clearResampleSource();
+    clearRotateSource();
     const incoming = cloneGradientStops(imported[0].stops);
     if (keepPoints) {
       onChange(applyColorsToStops(stops, incoming));
@@ -491,6 +520,7 @@ export const GradientEditor: React.FC<GradientEditorProps> = ({ stops, onChange 
     setImportError(null);
     setImportNotice(null);
     clearResampleSource();
+    clearRotateSource();
     if (keepPoints) {
       onChange(randomizeGradientColors(stops));
       return;
@@ -502,11 +532,13 @@ export const GradientEditor: React.FC<GradientEditorProps> = ({ stops, onChange 
 
   const handleToggleHardMode = () => {
     clearResampleSource();
+    clearRotateSource();
     onChange(setGradientHardMode(stops, !isHardMode));
   };
 
   const handleReverse = () => {
     clearResampleSource();
+    clearRotateSource();
     if (keepPoints) {
       onChange(reverseGradientColors(stops));
       return;
@@ -516,21 +548,43 @@ export const GradientEditor: React.FC<GradientEditorProps> = ({ stops, onChange 
     onChange(next);
   };
 
-  const handleRotate = (direction: -1 | 1, fine = false) => {
+  const captureRotateSourceIfNeeded = () => {
+    if (!rotateSourceRef.current) {
+      rotateSourceRef.current = {
+        stops: cloneGradientStops(stops),
+        selectedIndex: safeSelectedIndex,
+      };
+    }
+  };
+
+  const handleRotateChange = (rawOffset: number) => {
     if (stops.length < 2) return;
     clearResampleSource();
-    const step = fine || stops.length <= 20 ? 1 : Math.max(1, Math.round(stops.length / 20));
-    const delta = direction * step;
-    const next = rotateGradientStops(stops, delta);
-    if (safeSelectedIndex >= 0 && next.length > 0) {
-      setSelectedIndex(((safeSelectedIndex + delta) % next.length + next.length) % next.length);
+    captureRotateSourceIfNeeded();
+    const source = rotateSourceRef.current;
+    if (!source) return;
+    const maxSteps = Math.max(1, Math.floor(source.stops.length / 2));
+    const offset = Math.max(-maxSteps, Math.min(maxSteps, Math.round(rawOffset)));
+    const next = rotateGradientStops(source.stops, offset);
+    lastRotatedStopsRef.current = next;
+    setRotateOffset(offset);
+    if (source.selectedIndex >= 0 && next.length > 0) {
+      setSelectedIndex(
+        (((source.selectedIndex + offset) % next.length) + next.length) % next.length
+      );
     }
     onChange(next);
+  };
+
+  const handleResetRotate = () => {
+    if (rotateOffset === 0) return;
+    handleRotateChange(0);
   };
 
   const handleInterleaveColor = () => {
     if (stops.length < 2 || stops.length >= MAX_GRADIENT_STOPS) return;
     clearResampleSource();
+    clearRotateSource();
     const next = interleaveGradientColor(stops, interleaveColor);
     setSelectedIndex((curr) => Math.max(0, Math.min(next.length - 1, curr * 2)));
     onChange(next);
@@ -781,6 +835,51 @@ export const GradientEditor: React.FC<GradientEditorProps> = ({ stops, onChange 
       />
     </div>
   );
+
+  const renderRotateControl = (compact: boolean) => {
+    const activeCount = rotateSourceRef.current?.stops.length ?? stops.length;
+    const maxSteps = Math.max(1, Math.floor(activeCount / 2));
+    const clampedOffset = Math.max(-maxSteps, Math.min(maxSteps, rotateOffset));
+    const rotateDegrees =
+      activeCount > 1 ? Math.round((clampedOffset / activeCount) * 360) : 0;
+    const formattedDegrees =
+      rotateDegrees > 0 ? `+${rotateDegrees}°` : `${rotateDegrees}°`;
+
+    return (
+      <div
+        className={
+          compact
+            ? 'flex items-center gap-2'
+            : 'inline-flex items-center gap-2 px-2 py-1 rounded border border-[#2a3242] bg-[#1a1f2b]'
+        }
+      >
+        <label
+          htmlFor={compact ? 'gradient-rotate-compact' : 'gradient-rotate-expanded'}
+          className="text-xs font-medium text-slate-300 whitespace-nowrap shrink-0 select-none"
+        >
+          Rotate
+        </label>
+        <input
+          id={compact ? 'gradient-rotate-compact' : 'gradient-rotate-expanded'}
+          type="range"
+          min={-maxSteps}
+          max={maxSteps}
+          step={1}
+          disabled={stops.length < 2}
+          value={clampedOffset}
+          onPointerDown={captureRotateSourceIfNeeded}
+          onDoubleClick={handleResetRotate}
+          onChange={(e) => handleRotateChange(Number(e.target.value))}
+          aria-label="Rotate gradient"
+          title="Rotate gradient (double-click to reset to 0°)"
+          className={`studio-slider ${compact ? 'flex-1 min-w-0' : 'w-28'}`}
+        />
+        <span className="font-mono tabular-nums text-[11px] text-slate-400 w-10 text-right shrink-0">
+          {formattedDegrees}
+        </span>
+      </div>
+    );
+  };
 
   const renderSelectedStopInspector = (expandedMode: boolean) =>
     selectedStop && (
@@ -1096,32 +1195,7 @@ export const GradientEditor: React.FC<GradientEditorProps> = ({ stops, onChange 
                     Random
                   </button>
 
-                  <div
-                    role="group"
-                    aria-label="Rotate gradient"
-                    className="inline-flex rounded border border-[#2a3242] overflow-hidden bg-[#1a1f2b]"
-                  >
-                    <button
-                      type="button"
-                      onClick={(e) => handleRotate(-1, e.shiftKey)}
-                      title="Rotate gradient left (Shift: 1 stop)"
-                      aria-label="Rotate gradient left"
-                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-300 hover:text-slate-100 hover:bg-[#232a3a] transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      Left
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => handleRotate(1, e.shiftKey)}
-                      title="Rotate gradient right (Shift: 1 stop)"
-                      aria-label="Rotate gradient right"
-                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-300 hover:text-slate-100 hover:bg-[#232a3a] border-l border-[#2a3242] transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      <RotateCw className="w-3.5 h-3.5" />
-                      Right
-                    </button>
-                  </div>
+                  {renderRotateControl(false)}
 
                   <button
                     type="button"
@@ -1354,35 +1428,16 @@ export const GradientEditor: React.FC<GradientEditorProps> = ({ stops, onChange 
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <div className="inline-flex items-center rounded border border-[#2a3242] overflow-hidden bg-[#1a1f2b]">
-          <button
-            type="button"
-            onClick={(e) => handleRotate(-1, e.shiftKey)}
-            title="Rotate gradient left (Shift: 1 stop)"
-            aria-label="Rotate gradient left"
-            className="px-2 py-1 text-xs font-medium text-slate-300 hover:text-slate-100 hover:bg-[#232a3a] transition-colors cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={(e) => handleRotate(1, e.shiftKey)}
-            title="Rotate gradient right (Shift: 1 stop)"
-            aria-label="Rotate gradient right"
-            className="px-2 py-1 text-xs font-medium text-slate-300 hover:text-slate-100 hover:bg-[#232a3a] border-l border-[#2a3242] transition-colors cursor-pointer"
-          >
-            <RotateCw className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={handleReverse}
-            title="Reverse Gradient"
-            aria-label="Reverse Gradient"
-            className="px-2 py-1 text-xs font-medium text-slate-300 hover:text-slate-100 hover:bg-[#232a3a] border-l border-[#2a3242] transition-colors cursor-pointer"
-          >
-            <ArrowLeftRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={handleReverse}
+          title="Reverse Gradient"
+          aria-label="Reverse Gradient"
+          className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-[#1a1f2b] hover:bg-[#232a3a] text-slate-300 hover:text-slate-100 border border-[#2a3242] rounded transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <ArrowLeftRight className="w-3.5 h-3.5" />
+          Reverse
+        </button>
 
         <div className="flex items-center gap-1.5">
           {renderKeepPointsToggle(false)}
@@ -1392,6 +1447,8 @@ export const GradientEditor: React.FC<GradientEditorProps> = ({ stops, onChange 
 
       {!isExpanded && renderImportFeedback()}
       {!isExpanded && renderSaveForm()}
+
+      {renderRotateControl(true)}
 
       {renderStopsCountControl(true)}
 
