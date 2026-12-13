@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Archive,
   Check,
   ChevronDown,
   ChevronUp,
@@ -14,6 +15,7 @@ import {
   ScrollText,
   Search,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -29,6 +31,14 @@ export interface ScriptImportFeedback {
   categories: string[];
   noteCount: number;
   hadZip: boolean;
+  warning?: string;
+}
+
+export interface ScriptBackupRestoreFeedback {
+  addedCount: number;
+  skippedCount: number;
+  noteCount: number;
+  categories: string[];
   warning?: string;
 }
 
@@ -52,6 +62,8 @@ interface ScriptBrowserModalProps {
     files: FileList | File[],
     fromFolder: boolean
   ) => Promise<ScriptImportFeedback | null>;
+  onExportLibrary: () => void;
+  onRestoreLibrary: (file: File) => Promise<ScriptBackupRestoreFeedback>;
 }
 
 const CATEGORY_ALL = '__all__';
@@ -91,6 +103,8 @@ export const ScriptBrowserModal: React.FC<ScriptBrowserModalProps> = ({
   onDeleteSaved,
   onDeleteCategory,
   onImportScriptFiles,
+  onExportLibrary,
+  onRestoreLibrary,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<string>(CATEGORY_ALL);
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -101,6 +115,7 @@ export const ScriptBrowserModal: React.FC<ScriptBrowserModalProps> = ({
   const [activeNoteIndex, setActiveNoteIndex] = useState<number>(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const input = folderInputRef.current;
@@ -263,6 +278,54 @@ export const ScriptBrowserModal: React.FC<ScriptBrowserModalProps> = ({
     }
   };
 
+  const handleBackupLibrary = () => {
+    if (savedScripts.length === 0) return;
+    setLocalError(null);
+    onExportLibrary();
+    setLocalFeedback(
+      `Backed up ${savedScripts.length} saved ${savedScripts.length === 1 ? 'script' : 'scripts'} to JSON.`
+    );
+  };
+
+  const handleRestoreFileSelected = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setIsImporting(true);
+    setLocalError(null);
+    setLocalFeedback(null);
+    try {
+      const result = await onRestoreLibrary(file);
+      if (result.addedCount === 0 && result.skippedCount > 0) {
+        setLocalFeedback(
+          `All ${result.skippedCount} ${result.skippedCount === 1 ? 'script' : 'scripts'} from "${file.name}" are already in your library.`
+        );
+      } else {
+        const noteLabel =
+          result.noteCount > 0
+            ? ` + ${result.noteCount} ${result.noteCount === 1 ? 'note' : 'notes'}`
+            : '';
+        const skippedLabel =
+          result.skippedCount > 0 ? ` (${result.skippedCount} already present)` : '';
+        setLocalFeedback(
+          `Restored ${result.addedCount} ${result.addedCount === 1 ? 'script' : 'scripts'}${noteLabel}${skippedLabel} from "${file.name}".`
+        );
+      }
+      if (result.warning) {
+        setLocalError(result.warning);
+      }
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : 'Unable to restore scripts backup.'
+      );
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
   if (!open || typeof document === 'undefined') return null;
 
   const activeFolderCategory = selectedCategory.startsWith('cat:')
@@ -308,6 +371,13 @@ export const ScriptBrowserModal: React.FC<ScriptBrowserModalProps> = ({
           type="file"
           multiple
           onChange={(e) => handleFilesSelected(e, true)}
+          className="hidden"
+        />
+        <input
+          ref={backupInputRef}
+          type="file"
+          accept=".json,application/json"
+          onChange={handleRestoreFileSelected}
           className="hidden"
         />
 
@@ -392,6 +462,28 @@ export const ScriptBrowserModal: React.FC<ScriptBrowserModalProps> = ({
                 </button>
               )}
             </div>
+
+            <button
+              type="button"
+              disabled={savedScripts.length === 0}
+              onClick={handleBackupLibrary}
+              title="Export all saved scripts and category notes as a JSON backup"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded bg-[#141821] hover:bg-[#1a1f2b] text-slate-300 hover:text-slate-100 border border-[#262d3d] disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
+            >
+              <Archive className="w-3.5 h-3.5 text-amber-400" />
+              Backup Library
+            </button>
+
+            <button
+              type="button"
+              disabled={isImporting}
+              onClick={() => backupInputRef.current?.click()}
+              title="Restore scripts and category notes from a JSON backup file"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded bg-[#141821] hover:bg-[#1a1f2b] text-slate-300 hover:text-slate-100 border border-[#262d3d] disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+            >
+              <Upload className="w-3.5 h-3.5 text-slate-400" />
+              Restore Backup
+            </button>
 
             {activeFolderCategory && (
               <button

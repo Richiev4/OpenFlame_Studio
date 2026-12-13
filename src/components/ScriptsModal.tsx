@@ -18,8 +18,10 @@ import {
 } from '../engine/flameScripts';
 import { importScriptFiles } from '../engine/scriptImport';
 import {
+  exportScriptLibraryToJson,
   loadSavedScripts,
   loadScriptCategoryNotes,
+  parseScriptLibraryBackupJson,
   persistSavedScripts,
   persistScriptCategoryNotes,
 } from '../engine/storage';
@@ -30,6 +32,7 @@ import type {
 } from '../types/flame';
 import {
   ScriptBrowserModal,
+  type ScriptBackupRestoreFeedback,
   type ScriptImportFeedback,
 } from './ScriptBrowserModal';
 
@@ -153,6 +156,79 @@ export const ScriptsModal: React.FC<ScriptsModalProps> = ({
         categories: batch.categories,
         noteCount,
         hadZip: batch.hadZip,
+        warning,
+      };
+    },
+    [categoryNotes, commitScripts, savedScripts]
+  );
+
+  const handleExportScriptLibrary = useCallback(() => {
+    if (savedScripts.length === 0) return;
+    exportScriptLibraryToJson(savedScripts, categoryNotes);
+  }, [categoryNotes, savedScripts]);
+
+  const handleRestoreScriptLibrary = useCallback(
+    async (file: File): Promise<ScriptBackupRestoreFeedback> => {
+      const text = await file.text();
+      const parsed = parseScriptLibraryBackupJson(text);
+
+      const existingKeys = new Set(
+        savedScripts.map(
+          (s) => `${(s.category ?? '').toLowerCase()}::${s.name.toLowerCase()}::${s.code}`
+        )
+      );
+      const existingIds = new Set(savedScripts.map((s) => s.id));
+
+      const addedScripts: SavedScript[] = [];
+      const addedCategories = new Set<string>();
+      let skippedCount = 0;
+
+      parsed.scripts.forEach((script, index) => {
+        const key = `${(script.category ?? '').toLowerCase()}::${script.name.toLowerCase()}::${script.code}`;
+        if (existingKeys.has(key)) {
+          skippedCount += 1;
+          return;
+        }
+        existingKeys.add(key);
+
+        let id = script.id;
+        if (existingIds.has(id)) {
+          id = `script-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 7)}`;
+        }
+        existingIds.add(id);
+
+        if (script.category) {
+          addedCategories.add(script.category);
+        }
+        addedScripts.push({ ...script, id });
+      });
+
+      const nextScripts = [...addedScripts, ...savedScripts];
+      const nextCategories = new Set(
+        nextScripts.map((s) => s.category).filter((c): c is string => Boolean(c))
+      );
+      const incomingNotes: ScriptCategoryNotes = {};
+      for (const [cat, notes] of Object.entries(parsed.categoryNotes)) {
+        if (nextCategories.has(cat)) {
+          incomingNotes[cat] = notes;
+        }
+      }
+      const nextNotes = mergeCategoryNotes(categoryNotes, incomingNotes);
+      const noteCount = Object.values(incomingNotes).reduce(
+        (sum, list) => sum + list.length,
+        0
+      );
+
+      const warning =
+        addedScripts.length > 0 || noteCount > 0
+          ? commitScripts(nextScripts, nextNotes)
+          : undefined;
+
+      return {
+        addedCount: addedScripts.length,
+        skippedCount,
+        noteCount,
+        categories: Array.from(addedCategories),
         warning,
       };
     },
@@ -289,6 +365,8 @@ export const ScriptsModal: React.FC<ScriptsModalProps> = ({
         onDeleteSaved={handleDeleteSavedScript}
         onDeleteCategory={handleDeleteCategory}
         onImportScriptFiles={importIntoLibrary}
+        onExportLibrary={handleExportScriptLibrary}
+        onRestoreLibrary={handleRestoreScriptLibrary}
       />
     );
   }

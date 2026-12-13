@@ -707,30 +707,34 @@ export function persistSavedScripts(scripts: readonly SavedScript[]): {
   }
 }
 
+function sanitizeScriptCategoryNotesRecord(raw: unknown): ScriptCategoryNotes {
+  if (!isRecord(raw)) return {};
+  const result: ScriptCategoryNotes = {};
+  for (const [category, value] of Object.entries(raw)) {
+    const cleanCat = category.trim().slice(0, 64);
+    if (!cleanCat || !Array.isArray(value)) continue;
+    const notes: ScriptCategoryNote[] = [];
+    for (const entry of value) {
+      if (!isRecord(entry)) continue;
+      if (typeof entry.filename !== 'string' || typeof entry.content !== 'string') continue;
+      const filename = entry.filename.trim().slice(0, 96);
+      const content = entry.content.trim();
+      if (!filename || !content) continue;
+      notes.push({ filename, content });
+    }
+    if (notes.length > 0) {
+      result[cleanCat] = notes;
+    }
+  }
+  return result;
+}
+
 export function loadScriptCategoryNotes(): ScriptCategoryNotes {
   try {
     const raw = window.localStorage.getItem(SAVED_SCRIPT_NOTES_STORAGE_KEY);
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed)) return {};
-    const result: ScriptCategoryNotes = {};
-    for (const [category, value] of Object.entries(parsed)) {
-      const cleanCat = category.trim().slice(0, 64);
-      if (!cleanCat || !Array.isArray(value)) continue;
-      const notes: ScriptCategoryNote[] = [];
-      for (const entry of value) {
-        if (!isRecord(entry)) continue;
-        if (typeof entry.filename !== 'string' || typeof entry.content !== 'string') continue;
-        const filename = entry.filename.trim().slice(0, 96);
-        const content = entry.content.trim();
-        if (!filename || !content) continue;
-        notes.push({ filename, content });
-      }
-      if (notes.length > 0) {
-        result[cleanCat] = notes;
-      }
-    }
-    return result;
+    return sanitizeScriptCategoryNotesRecord(parsed);
   } catch {
     return {};
   }
@@ -984,3 +988,89 @@ export function parseFlameImportJson(
     flames: [parseFlameJson(jsonText, fallbackName)],
   };
 }
+
+export function exportScriptLibraryToJson(
+  scripts: readonly SavedScript[],
+  categoryNotes: ScriptCategoryNotes
+): void {
+  const now = new Date();
+  const dateStamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+    now.getDate()
+  ).padStart(2, '0')}`;
+
+  const activeCategories = new Set(
+    scripts.map((s) => s.category).filter((c): c is string => Boolean(c))
+  );
+  const filteredNotes: ScriptCategoryNotes = {};
+  for (const [cat, notes] of Object.entries(categoryNotes)) {
+    if (activeCategories.has(cat) && notes.length > 0) {
+      filteredNotes[cat] = notes;
+    }
+  }
+
+  const payload = {
+    format: 'openflame-scripts-library',
+    version: 1,
+    exportedAt: now.toISOString(),
+    scripts: scripts.map((script) => ({
+      id: script.id,
+      name: script.name,
+      code: script.code,
+      savedAt: script.savedAt,
+      ...(script.category ? { category: script.category } : {}),
+      ...(script.filename ? { filename: script.filename } : {}),
+      ...(script.description ? { description: script.description } : {}),
+    })),
+    categoryNotes: filteredNotes,
+  };
+
+  downloadJsonFile(`openflame-scripts-library-${dateStamp}.json`, payload);
+}
+
+export interface ImportedScriptLibraryResult {
+  scripts: SavedScript[];
+  categoryNotes: ScriptCategoryNotes;
+}
+
+export function parseScriptLibraryBackupJson(jsonText: string): ImportedScriptLibraryResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    throw new Error('Backup file is not valid JSON.');
+  }
+
+  const rawScripts = Array.isArray(parsed)
+    ? parsed
+    : isRecord(parsed) && Array.isArray(parsed.scripts)
+      ? parsed.scripts
+      : null;
+
+  if (rawScripts === null) {
+    throw new Error('JSON file is not a valid scripts library backup.');
+  }
+
+  const baseTime = Date.now();
+  const scripts: SavedScript[] = [];
+  rawScripts.forEach((entry, index) => {
+    if (!isRecord(entry)) return;
+    const sanitized = sanitizeSavedScript({
+      ...entry,
+      savedAt: finiteOr(entry.savedAt, baseTime - index),
+    });
+    if (sanitized) {
+      scripts.push(sanitized);
+    }
+  });
+
+  if (scripts.length === 0) {
+    throw new Error('Scripts library backup contains no valid scripts.');
+  }
+
+  const categoryNotes = isRecord(parsed)
+    ? sanitizeScriptCategoryNotesRecord(parsed.categoryNotes)
+    : {};
+
+  return { scripts, categoryNotes };
+}
+
