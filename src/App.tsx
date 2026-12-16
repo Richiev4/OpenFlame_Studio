@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Camera as CameraIcon,
   Check,
+  Cpu,
   Crosshair,
   Download,
   Eye,
@@ -12,6 +13,7 @@ import {
   RefreshCw,
   RotateCw,
   X,
+  Zap,
 } from 'lucide-react';
 import { AboutModal } from './components/AboutModal';
 import { BatchModal, type BatchModalMode } from './components/BatchModal';
@@ -42,10 +44,14 @@ import {
   type ViewportSizerValue,
 } from './components/ViewportSizer';
 import {
+  FlameEngineController,
+  loadSavedRenderBackend,
+  type EngineStatus,
+} from './engine/FlameEngineController';
+import {
   cloneSolidShadingSettings,
   DEFAULT_DENOISE_STRENGTH,
   DEFAULT_TARGET_SAMPLES,
-  FlameRenderer,
   screenToWorld,
 } from './engine/FlameRenderer';
 import {
@@ -109,6 +115,7 @@ import type {
   GradientStop,
   ParameterizedVariationId,
   PostProcessSettings,
+  RenderBackend,
   RenderStats,
   SavedFlame,
   SavedScript,
@@ -336,7 +343,16 @@ export default function App() {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const rendererRef = useRef<FlameRenderer | null>(null);
+  const gpuCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rendererRef = useRef<FlameEngineController | null>(null);
+  const [engineStatus, setEngineStatus] = useState<EngineStatus>(() => ({
+    requestedBackend: loadSavedRenderBackend(),
+    activeBackend: 'cpu',
+    webgpuAvailable: false,
+    webgpuProbed: false,
+    adapterLabel: null,
+    fallbackReason: null,
+  }));
   const finalTransformsRef = useRef<Transform[]>(finalTransforms);
   finalTransformsRef.current = finalTransforms;
   const transformsRef = useRef<Transform[]>(transforms);
@@ -365,10 +381,15 @@ export default function App() {
   }
 
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+    const cpuCanvas = canvasRef.current;
+    const gpuCanvas = gpuCanvasRef.current;
+    if (!cpuCanvas || !gpuCanvas) return;
 
-    const renderer = new FlameRenderer(canvas);
+    const renderer = new FlameEngineController(
+      cpuCanvas,
+      gpuCanvas,
+      loadSavedRenderBackend()
+    );
     rendererRef.current = renderer;
 
     const stageEl = stageRef.current;
@@ -417,7 +438,9 @@ export default function App() {
       a.isPaused === b.isPaused &&
       a.targetSamples === b.targetSamples &&
       a.targetReached === b.targetReached &&
-      a.isDenoised === b.isDenoised;
+      a.isDenoised === b.isDenoised &&
+      a.backend === b.backend &&
+      a.fallbackReason === b.fallbackReason;
 
     const scheduleStatsUpdate = (nextStats: RenderStats) => {
       if (disposed) return;
@@ -444,7 +467,7 @@ export default function App() {
         return;
       }
 
-      const didAccumulate = renderer.accumulatePass(56000);
+      const didAccumulate = renderer.accumulatePass();
       if (didAccumulate) {
         renderer.renderToCanvas();
         if (!renderer.isPaused && now - lastHudUpdate > 160) {
@@ -465,6 +488,13 @@ export default function App() {
       }
     };
 
+    renderer.setOnStatusChange((nextStatus) => {
+      if (!disposed) {
+        setEngineStatus(nextStatus);
+      }
+    });
+    setEngineStatus(renderer.getStatus());
+
     renderer.setOnStateChange((nextStats) => {
       scheduleStatsUpdate(nextStats);
       if (!nextStats.isPaused) {
@@ -482,9 +512,11 @@ export default function App() {
       disposed = true;
       pendingStats = null;
       renderer.setOnStateChange(null);
+      renderer.setOnStatusChange(null);
       if (rafId !== 0) {
         cancelAnimationFrame(rafId);
       }
+      renderer.dispose();
       rendererRef.current = null;
     };
   }, []);
@@ -798,7 +830,9 @@ export default function App() {
       return {
         ...cloned,
         savedAt: Date.now(),
-        thumbnail: captureCanvasThumbnail(canvasRef.current),
+        thumbnail: captureCanvasThumbnail(
+          rendererRef.current?.getActiveCanvasForCapture() ?? canvasRef.current
+        ),
       };
     },
     [
@@ -885,7 +919,9 @@ export default function App() {
       label: `${activeFlameName} #${count}`,
       capturedAt: Date.now(),
       flame,
-      thumbnail: captureCanvasThumbnail(canvasRef.current),
+      thumbnail: captureCanvasThumbnail(
+        rendererRef.current?.getActiveCanvasForCapture() ?? canvasRef.current
+      ),
       sampleCount: stats.totalSamples,
       selectedTransformId,
     };
@@ -1827,6 +1863,7 @@ export default function App() {
         exportZBuffer,
         denoiseEnabled,
         denoiseStrength,
+        preferredBackend: engineStatus.requestedBackend,
         filename: `${slugifyFilename(activeFlameName)}-${resolution.width}x${resolution.height}.png`,
         onProgress: (progress) => setExportProgress(progress),
       });
@@ -1851,6 +1888,7 @@ export default function App() {
     customExportSamplesInput,
     denoiseEnabled,
     denoiseStrength,
+    engineStatus.requestedBackend,
     exportResolutionId,
     exportZBuffer,
     finalTransforms,
@@ -1862,6 +1900,10 @@ export default function App() {
     transforms,
     transparentBackground,
   ]);
+
+  const handleChangeRenderBackend = useCallback((backend: RenderBackend) => {
+    rendererRef.current?.setRequestedBackend(backend);
+  }, []);
 
   useEffect(() => {
     const stageEl = stageRef.current;
@@ -2143,6 +2185,11 @@ export default function App() {
             }`}
           >
             <canvas ref={canvasRef} className="block w-full h-full" />
+            <canvas
+              ref={gpuCanvasRef}
+              className="block w-full h-full"
+              style={{ display: 'none' }}
+            />
 
             {targetAspectRatio !== null ? (
               <div
@@ -2206,6 +2253,56 @@ export default function App() {
               className="absolute top-3.5 left-4 z-10 pointer-events-auto flex flex-wrap items-center gap-2 max-w-[calc(100%-14rem)]"
               onPointerDown={(e) => e.stopPropagation()}
             >
+              <div
+                role="radiogroup"
+                aria-label="Render engine"
+                className="inline-flex items-center p-0.5 bg-[#0e1117]/90 backdrop-blur-sm border border-[#252c3b] rounded-md shadow-sm"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={engineStatus.requestedBackend === 'gpu'}
+                  disabled={engineStatus.webgpuProbed && !engineStatus.webgpuAvailable}
+                  onClick={() => handleChangeRenderBackend('gpu')}
+                  title={
+                    engineStatus.webgpuProbed && !engineStatus.webgpuAvailable
+                      ? engineStatus.fallbackReason ?? 'WebGPU unavailable on this device'
+                      : engineStatus.fallbackReason
+                        ? `WebGPU selected (CPU fallback: ${engineStatus.fallbackReason})`
+                        : engineStatus.adapterLabel
+                          ? `WebGPU Compute (${engineStatus.adapterLabel})`
+                          : 'WebGPU Compute Shader Engine'
+                  }
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                    engineStatus.webgpuProbed && !engineStatus.webgpuAvailable
+                      ? 'text-slate-600 cursor-not-allowed'
+                      : engineStatus.requestedBackend === 'gpu'
+                        ? engineStatus.activeBackend === 'gpu'
+                          ? 'bg-[#232a3a] text-amber-300 cursor-pointer'
+                          : 'bg-[#232a3a] text-slate-300 cursor-pointer'
+                        : 'text-slate-400 hover:text-slate-200 cursor-pointer'
+                  }`}
+                >
+                  <Zap className="w-3 h-3 shrink-0" />
+                  GPU
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={engineStatus.requestedBackend === 'cpu'}
+                  onClick={() => handleChangeRenderBackend('cpu')}
+                  title="CPU Software Renderer (supports all variations including SubFlame)"
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                    engineStatus.requestedBackend === 'cpu'
+                      ? 'bg-[#232a3a] text-amber-300'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Cpu className="w-3 h-3 shrink-0" />
+                  CPU
+                </button>
+              </div>
+
               <button
                 type="button"
                 aria-pressed={showTriangles}
@@ -2390,6 +2487,22 @@ export default function App() {
                 </span>
                 <span aria-hidden="true">·</span>
                 <span
+                  className={`font-sans font-medium whitespace-nowrap ${
+                    engineStatus.activeBackend === 'gpu'
+                      ? 'text-amber-300/90'
+                      : engineStatus.fallbackReason
+                        ? 'text-amber-300/75'
+                        : 'text-slate-400'
+                  }`}
+                >
+                  {engineStatus.activeBackend === 'gpu'
+                    ? 'WebGPU'
+                    : engineStatus.fallbackReason
+                      ? `CPU · ${engineStatus.fallbackReason}`
+                      : 'CPU'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span
                   className={`whitespace-nowrap ${
                     stats.targetReached ? 'text-emerald-300' : 'text-slate-300'
                   }`}
@@ -2544,6 +2657,8 @@ export default function App() {
           gradientLUT={gradientLUT}
           transparentBackground={transparentBackground}
           renderStats={stats}
+          engineStatus={engineStatus}
+          onChangeRenderBackend={handleChangeRenderBackend}
           denoiseEnabled={denoiseEnabled}
           denoiseStrength={denoiseStrength}
           onTogglePause={handleTogglePause}
@@ -2888,6 +3003,7 @@ export default function App() {
         mode={batchModalMode}
         baseFlame={mutateBaseFlame}
         script={previewScript}
+        preferredBackend={engineStatus.requestedBackend}
         onClose={handleCloseBatchModal}
         onSelectFlame={handleSelectBatchFlame}
       />

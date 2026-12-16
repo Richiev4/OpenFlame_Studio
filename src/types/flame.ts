@@ -588,6 +588,8 @@ export interface Point3D {
   z: number;
 }
 
+export type RenderBackend = 'gpu' | 'cpu';
+
 export interface RenderStats {
   totalSamples: number;
   passes: number;
@@ -595,4 +597,6 @@ export interface RenderStats {
   targetSamples: number;
   targetReached: boolean;
   isDenoised: boolean;
+  backend?: RenderBackend;
+  fallbackReason?: string | null;
 }

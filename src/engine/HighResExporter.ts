@@ -3,12 +3,16 @@ import type {
   ColoringMode,
   GradientStop,
   PostProcessSettings,
+  RenderBackend,
   SolidShadingSettings,
   ToneMapping,
   Transform,
 } from '../types/flame';
 import { DEFAULT_DENOISE_STRENGTH, FlameRenderer } from './FlameRenderer';
 import { buildGradientLUT } from './gradient';
+import { webgpuDeviceManager } from './webgpu/WebGPUDeviceManager';
+import { WebGPUFlameRenderer } from './webgpu/WebGPUFlameRenderer';
+import { hasSubflameTransform } from './webgpu/wgslVariations';
 
 export interface ExportResolutionOption {
   id: string;
@@ -62,6 +66,7 @@ export interface HighResExportConfig {
   exportZBuffer?: boolean;
   denoiseEnabled?: boolean;
   denoiseStrength?: number;
+  preferredBackend?: RenderBackend;
   filename?: string;
   onProgress?: (progress: ExportProgress) => void;
 }
@@ -72,12 +77,37 @@ export interface HighResExportResult {
 }
 
 const CHUNK_SAMPLES = 90_000;
+const GPU_CHUNK_SAMPLES = 4_194_304;
 const FRAME_BUDGET_MS = 14;
+
+function triggerDownload(blob: Blob, downloadFilename: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = downloadFilename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        reject(new Error('Failed to encode PNG image'));
+        return;
+      }
+      resolve(blob);
+    }, 'image/png');
+  });
+}
 
 export class HighResExporter {
   private cancelled = false;
   private rafId: number | null = null;
   private timeoutId: number | null = null;
+  private yieldResolver: (() => void) | null = null;
 
   public cancel(): void {
     this.cancelled = true;
@@ -89,14 +119,215 @@ export class HighResExporter {
       clearTimeout(this.timeoutId);
       this.timeoutId = null;
     }
+    if (this.yieldResolver) {
+      const resolve = this.yieldResolver;
+      this.yieldResolver = null;
+      resolve();
+    }
   }
 
-  public exportPNG(config: HighResExportConfig): Promise<HighResExportResult> {
+  private yieldFrame(): Promise<void> {
+    if (this.cancelled) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.yieldResolver = resolve;
+      const done = () => {
+        this.rafId = null;
+        this.timeoutId = null;
+        if (this.yieldResolver === resolve) {
+          this.yieldResolver = null;
+        }
+        resolve();
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        this.rafId = requestAnimationFrame(done);
+      } else {
+        this.timeoutId = window.setTimeout(done, 0);
+      }
+    });
+  }
+
+  public async exportPNG(config: HighResExportConfig): Promise<HighResExportResult> {
     this.cancelled = false;
     const filename =
       config.filename ??
       `openflame-${config.width}x${config.height}-${Date.now()}.png`;
 
+    const wantGpu = (config.preferredBackend ?? 'gpu') === 'gpu';
+    const hasSubflame = hasSubflameTransform(
+      config.transforms,
+      config.finalTransforms ?? []
+    );
+
+    if (wantGpu && !hasSubflame) {
+      const gpuResult = await this.tryExportPNGWebGPU(config, filename);
+      if (gpuResult !== null) {
+        return gpuResult;
+      }
+    }
+
+    return this.exportPNGCPU(config, filename);
+  }
+
+  private async tryExportPNGWebGPU(
+    config: HighResExportConfig,
+    filename: string
+  ): Promise<HighResExportResult | null> {
+    const shared = await webgpuDeviceManager.getContext();
+    if (!shared) {
+      return null;
+    }
+    if (this.cancelled) {
+      return { cancelled: true, filename };
+    }
+
+    // Ensure the requested pixel buffer fits within the device's storage buffer limit
+    const pixelBytes = config.width * config.height * 8;
+    const maxStorage = shared.device.limits?.maxStorageBufferBindingSize ?? 134_217_728;
+    if (pixelBytes > maxStorage) {
+      return null;
+    }
+
+    let gpuRenderer: WebGPUFlameRenderer | null = null;
+    try {
+      gpuRenderer = new WebGPUFlameRenderer(shared, null);
+      gpuRenderer.setTargetSamples(0);
+      gpuRenderer.resize(config.width, config.height);
+      gpuRenderer.setTransforms(config.transforms);
+      gpuRenderer.setFinalTransforms(config.finalTransforms ?? []);
+      gpuRenderer.setCamera(config.camera);
+      if (config.coloringMode) {
+        gpuRenderer.setColoringMode(config.coloringMode);
+      }
+      if (typeof config.colorScale === 'number') {
+        gpuRenderer.setColorScale(config.colorScale);
+      }
+      gpuRenderer.setGradientLUT(buildGradientLUT(config.gradientStops));
+      gpuRenderer.setToneMapping(config.toneMapping);
+      gpuRenderer.setTransparentBackground(config.transparentBackground);
+      if (config.postProcess) {
+        gpuRenderer.setPostProcess(config.postProcess);
+      }
+      if (config.shading3D) {
+        gpuRenderer.setSolidShading(config.shading3D);
+      }
+    } catch {
+      gpuRenderer?.dispose();
+      return null;
+    }
+
+    try {
+      const targetSamples = Math.max(100_000, Math.floor(config.targetSamples));
+      let accumulated = 0;
+
+      while (accumulated < targetSamples && !this.cancelled) {
+        const remaining = targetSamples - accumulated;
+        const batch = Math.min(GPU_CHUNK_SAMPLES, Math.max(262_144, remaining));
+        gpuRenderer.accumulatePass(batch);
+        await gpuRenderer.waitIdle();
+        if (this.cancelled) {
+          return { cancelled: true, filename };
+        }
+
+        accumulated = gpuRenderer.getStats().totalSamples;
+        const percent = Math.min(98, Math.round((accumulated / targetSamples) * 98));
+        config.onProgress?.({
+          percent,
+          accumulatedSamples: Math.min(targetSamples, accumulated),
+          targetSamples,
+          stage: 'rendering',
+        });
+
+        await this.yieldFrame();
+      }
+
+      if (this.cancelled) {
+        return { cancelled: true, filename };
+      }
+
+      const isFlameShading = !config.shading3D || config.shading3D.mode === 'flame';
+      const shouldDenoise = (config.denoiseEnabled ?? true) && isFlameShading;
+      if (shouldDenoise) {
+        config.onProgress?.({
+          percent: 98,
+          accumulatedSamples: Math.min(targetSamples, accumulated),
+          targetSamples,
+          stage: 'denoising',
+        });
+        await this.yieldFrame();
+        if (this.cancelled) {
+          return { cancelled: true, filename };
+        }
+        gpuRenderer.setDenoiseStrength(
+          config.denoiseStrength ?? DEFAULT_DENOISE_STRENGTH
+        );
+        await gpuRenderer.triggerDenoiseAsync();
+        if (this.cancelled) {
+          return { cancelled: true, filename };
+        }
+      }
+
+      config.onProgress?.({
+        percent: 99,
+        accumulatedSamples: Math.min(targetSamples, accumulated),
+        targetSamples,
+        stage: 'encoding',
+      });
+
+      const imageData = await gpuRenderer.readbackImageData();
+      if (this.cancelled) {
+        return { cancelled: true, filename };
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = config.width;
+      canvas.height = config.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Unable to acquire 2D canvas context for PNG export');
+      }
+      ctx.putImageData(imageData, 0, 0);
+
+      const blob = await canvasToPngBlob(canvas);
+      if (this.cancelled) {
+        return { cancelled: true, filename };
+      }
+      triggerDownload(blob, filename);
+
+      if (config.exportZBuffer) {
+        const depthImage = await gpuRenderer.exportZBufferImageDataAsync();
+        if (!this.cancelled) {
+          const depthCanvas = document.createElement('canvas');
+          depthCanvas.width = config.width;
+          depthCanvas.height = config.height;
+          const depthCtx = depthCanvas.getContext('2d');
+          if (depthCtx) {
+            depthCtx.putImageData(depthImage, 0, 0);
+            const depthBlob = await canvasToPngBlob(depthCanvas);
+            if (!this.cancelled) {
+              const depthFilename = filename.replace(/(\.png)?$/i, '_depth.png');
+              triggerDownload(depthBlob, depthFilename);
+            }
+          }
+        }
+      }
+
+      config.onProgress?.({
+        percent: 100,
+        accumulatedSamples: targetSamples,
+        targetSamples,
+        stage: 'encoding',
+      });
+
+      return { cancelled: false, filename };
+    } finally {
+      gpuRenderer.dispose();
+    }
+  }
+
+  private exportPNGCPU(
+    config: HighResExportConfig,
+    filename: string
+  ): Promise<HighResExportResult> {
     return new Promise((resolve, reject) => {
       const canvas = document.createElement('canvas');
       let renderer: FlameRenderer;
@@ -159,17 +390,6 @@ export class HighResExporter {
           targetSamples,
           stage: 'encoding',
         });
-
-        const triggerDownload = (blob: Blob, downloadFilename: string) => {
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement('a');
-          link.href = url;
-          link.download = downloadFilename;
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-          window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-        };
 
         const exportDepthAndFinish = () => {
           if (!config.exportZBuffer) {

@@ -4,6 +4,7 @@ import {
   ArrowUp,
   CheckCircle2,
   ChevronDown,
+  Cpu,
   Dices,
   Eye,
   EyeOff,
@@ -18,7 +19,9 @@ import {
   Sparkles,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
+import type { EngineStatus } from '../engine/FlameEngineController';
 import { parseFlameXml } from '../engine/flameXml';
 import { generateFlame } from '../engine/generators';
 import { buildGradientCSS, sampleGradientColor } from '../engine/gradient';
@@ -48,6 +51,7 @@ import type {
   GradientStop,
   ParameterizedVariationId,
   PostProcessSettings,
+  RenderBackend,
   RenderStats,
   ShadingMode3D,
   SolidShadingSettings,
@@ -72,6 +76,8 @@ interface ControlPanelProps {
   gradientLUT: Uint8ClampedArray;
   transparentBackground: boolean;
   renderStats: RenderStats;
+  engineStatus?: EngineStatus;
+  onChangeRenderBackend?: (backend: RenderBackend) => void;
   denoiseEnabled: boolean;
   denoiseStrength: number;
   onTogglePause: () => void;
@@ -1118,6 +1124,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   onChangeColorScale,
   onSpreadTransformColors,
   onToggleTransparentBackground,
+  engineStatus,
+  onChangeRenderBackend,
 }) => {
   const [openSections, setOpenSections] = useState<Record<SectionId, boolean>>(
     () => ({ ...DEFAULT_OPEN_SECTIONS })
@@ -1645,6 +1653,69 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             }
             bodyClassName="space-y-3"
           >
+            {engineStatus && onChangeRenderBackend && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className="text-[11px] font-medium text-slate-400"
+                    title={engineStatus.adapterLabel ?? undefined}
+                  >
+                    Render Engine
+                  </span>
+                  <div
+                    role="radiogroup"
+                    aria-label="Render engine"
+                    className="inline-flex items-center p-0.5 rounded bg-[#0b0e14] border border-[#252c3b]"
+                  >
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={engineStatus.requestedBackend === 'gpu'}
+                      disabled={engineStatus.webgpuProbed && !engineStatus.webgpuAvailable}
+                      onClick={() => onChangeRenderBackend('gpu')}
+                      title={
+                        engineStatus.webgpuProbed && !engineStatus.webgpuAvailable
+                          ? engineStatus.fallbackReason ?? 'WebGPU is not available on this device'
+                          : engineStatus.adapterLabel
+                            ? `WebGPU Compute (${engineStatus.adapterLabel})`
+                            : 'WebGPU Compute Shader Engine'
+                      }
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-sm transition-colors whitespace-nowrap ${
+                        engineStatus.webgpuProbed && !engineStatus.webgpuAvailable
+                          ? 'text-slate-600 cursor-not-allowed'
+                          : engineStatus.requestedBackend === 'gpu'
+                            ? 'bg-[#222a3a] text-amber-300 cursor-pointer'
+                            : 'text-slate-400 hover:text-slate-200 cursor-pointer'
+                      }`}
+                    >
+                      <Zap className="w-3 h-3 shrink-0" />
+                      GPU
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={engineStatus.requestedBackend === 'cpu'}
+                      onClick={() => onChangeRenderBackend('cpu')}
+                      title="CPU Software Renderer (supports all variations including SubFlame)"
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-sm transition-colors cursor-pointer whitespace-nowrap ${
+                        engineStatus.requestedBackend === 'cpu'
+                          ? 'bg-[#222a3a] text-amber-300'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <Cpu className="w-3 h-3 shrink-0" />
+                      CPU
+                    </button>
+                  </div>
+                </div>
+                {engineStatus.fallbackReason && (
+                  <p className="text-[10px] text-amber-300/85 leading-snug">
+                    CPU fallback · {engineStatus.fallbackReason}
+                  </p>
+                )}
+              </div>
+            )}
+
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
                 <span className={renderStats.targetReached ? 'text-emerald-300' : 'text-slate-300'}>

@@ -19,7 +19,10 @@ import {
   generateRandomFlame,
   type RandomBatchOptions,
 } from '../engine/randomizer';
-import type { Camera, FlamePreset } from '../types/flame';
+import { webgpuDeviceManager } from '../engine/webgpu/WebGPUDeviceManager';
+import { WebGPUFlameRenderer } from '../engine/webgpu/WebGPUFlameRenderer';
+import { hasSubflameTransform } from '../engine/webgpu/wgslVariations';
+import type { Camera, FlamePreset, RenderBackend } from '../types/flame';
 
 type RandomBatchSource = 'curated' | 'wild';
 type BatchOptionKey = keyof RandomBatchOptions;
@@ -31,6 +34,7 @@ interface BatchModalProps {
   mode: BatchModalMode;
   baseFlame?: FlamePreset;
   script?: FlameScript;
+  preferredBackend?: RenderBackend;
   onClose: () => void;
   onSelectFlame: (preset: FlamePreset) => void;
 }
@@ -114,6 +118,7 @@ export const BatchModal: React.FC<BatchModalProps> = ({
   mode,
   baseFlame,
   script,
+  preferredBackend = 'gpu',
   onClose,
   onSelectFlame,
 }) => {
@@ -133,12 +138,17 @@ export const BatchModal: React.FC<BatchModalProps> = ({
   const cardCanvasRefs = useRef<Array<HTMLCanvasElement | null>>([]);
   const rollIdRef = useRef<number>(0);
   const rafIdRef = useRef<number | null>(null);
+  const gpuRendererRef = useRef<WebGPUFlameRenderer | null>(null);
 
   const cancelPendingRender = useCallback(() => {
     rollIdRef.current += 1;
     if (rafIdRef.current !== null) {
       cancelAnimationFrame(rafIdRef.current);
       rafIdRef.current = null;
+    }
+    if (gpuRendererRef.current) {
+      gpuRendererRef.current.dispose();
+      gpuRendererRef.current = null;
     }
   }, []);
 
@@ -151,75 +161,186 @@ export const BatchModal: React.FC<BatchModalProps> = ({
       setRenderedFlags(new Array(nextPresets.length).fill(false));
       setIsRolling(true);
 
-      const offscreen = document.createElement('canvas');
-      let renderer: FlameRenderer;
-      try {
-        renderer = new FlameRenderer(offscreen);
-        renderer.resize(CARD_WIDTH, CARD_HEIGHT);
-      } catch {
-        setIsRolling(false);
-        return;
-      }
+      const resolveCamera = (preset: FlamePreset): Camera => ({
+        ...preset.camera,
+        camPitch: preset.camera.camPitch ?? preset.camPitch ?? 0,
+        camYaw: preset.camera.camYaw ?? preset.camYaw ?? 0,
+        camBank: preset.camera.camBank ?? preset.camBank ?? 0,
+        camZ: preset.camera.camZ ?? preset.camZ ?? 0,
+        camPerspective: preset.camera.camPerspective ?? preset.camPerspective ?? 0,
+        camDOF: preset.camera.camDOF ?? preset.camDOF ?? 0,
+        camZFocus: preset.camera.camZFocus ?? preset.camZFocus ?? 0,
+        camDOFShape: preset.camera.camDOFShape ?? preset.camDOFShape ?? 'circle',
+        camDOFSides: preset.camera.camDOFSides ?? preset.camDOFSides ?? 6,
+        camDOFExponent: preset.camera.camDOFExponent ?? preset.camDOFExponent ?? 2,
+      });
 
-      let index = 0;
-
-      const renderNextCard = () => {
+      const runCpuFallback = () => {
         if (rollIdRef.current !== rollId) return;
-
-        if (index >= nextPresets.length) {
+        const offscreen = document.createElement('canvas');
+        let renderer: FlameRenderer;
+        try {
+          renderer = new FlameRenderer(offscreen);
+          renderer.resize(CARD_WIDTH, CARD_HEIGHT);
+        } catch {
           setIsRolling(false);
-          rafIdRef.current = null;
           return;
         }
 
-        const currentIndex = index;
-        const preset = nextPresets[currentIndex];
-        const targetCanvas = cardCanvasRefs.current[currentIndex];
+        let index = 0;
 
-        const effectiveCamera: Camera = {
-          ...preset.camera,
-          camPitch: preset.camera.camPitch ?? preset.camPitch ?? 0,
-          camYaw: preset.camera.camYaw ?? preset.camYaw ?? 0,
-          camBank: preset.camera.camBank ?? preset.camBank ?? 0,
-          camZ: preset.camera.camZ ?? preset.camZ ?? 0,
-          camPerspective: preset.camera.camPerspective ?? preset.camPerspective ?? 0,
-          camDOF: preset.camera.camDOF ?? preset.camDOF ?? 0,
-          camZFocus: preset.camera.camZFocus ?? preset.camZFocus ?? 0,
-          camDOFShape: preset.camera.camDOFShape ?? preset.camDOFShape ?? 'circle',
-          camDOFSides: preset.camera.camDOFSides ?? preset.camDOFSides ?? 6,
-          camDOFExponent: preset.camera.camDOFExponent ?? preset.camDOFExponent ?? 2,
-        };
-        renderer.setTransforms(preset.transforms);
-        renderer.setFinalTransforms(preset.finalTransforms);
-        renderer.setCamera(effectiveCamera);
-        renderer.setColoringMode(preset.coloringMode ?? 'ifs');
-        renderer.setColorScale(preset.colorScale ?? 1);
-        renderer.setGradientLUT(buildGradientLUT(preset.gradientStops));
-        renderer.setToneMapping(preset.toneMapping);
-        renderer.setTransparentBackground(false);
-        renderer.setSolidShading(preset.shading3D ?? DEFAULT_SOLID_SHADING_SETTINGS);
-        renderer.accumulatePass(SAMPLES_PER_CARD);
-        renderer.renderToCanvas();
+        const renderNextCard = () => {
+          if (rollIdRef.current !== rollId) return;
 
-        if (targetCanvas) {
-          const ctx = targetCanvas.getContext('2d');
-          if (ctx) {
-            ctx.clearRect(0, 0, CARD_WIDTH, CARD_HEIGHT);
-            ctx.drawImage(offscreen, 0, 0, CARD_WIDTH, CARD_HEIGHT);
+          if (index >= nextPresets.length) {
+            setIsRolling(false);
+            rafIdRef.current = null;
+            return;
           }
-        }
 
-        setRenderedFlags((prev) =>
-          prev.map((done, idx) => (idx === currentIndex ? true : done))
-        );
+          const currentIndex = index;
+          const preset = nextPresets[currentIndex];
+          const targetCanvas = cardCanvasRefs.current[currentIndex];
 
-        index += 1;
+          renderer.setTransforms(preset.transforms);
+          renderer.setFinalTransforms(preset.finalTransforms);
+          renderer.setCamera(resolveCamera(preset));
+          renderer.setColoringMode(preset.coloringMode ?? 'ifs');
+          renderer.setColorScale(preset.colorScale ?? 1);
+          renderer.setGradientLUT(buildGradientLUT(preset.gradientStops));
+          renderer.setToneMapping(preset.toneMapping);
+          renderer.setTransparentBackground(false);
+          renderer.setSolidShading(preset.shading3D ?? DEFAULT_SOLID_SHADING_SETTINGS);
+          renderer.accumulatePass(SAMPLES_PER_CARD);
+          renderer.renderToCanvas();
+
+          if (targetCanvas) {
+            const ctx = targetCanvas.getContext('2d');
+            if (ctx) {
+              ctx.clearRect(0, 0, CARD_WIDTH, CARD_HEIGHT);
+              ctx.drawImage(offscreen, 0, 0, CARD_WIDTH, CARD_HEIGHT);
+            }
+          }
+
+          setRenderedFlags((prev) =>
+            prev.map((done, idx) => (idx === currentIndex ? true : done))
+          );
+
+          index += 1;
+          rafIdRef.current = requestAnimationFrame(renderNextCard);
+        };
+
         rafIdRef.current = requestAnimationFrame(renderNextCard);
       };
 
-      rafIdRef.current = requestAnimationFrame(renderNextCard);
+      if (preferredBackend !== 'gpu') {
+        runCpuFallback();
+        return;
+      }
+
+      void (async () => {
+        const shared = await webgpuDeviceManager.getContext();
+        if (rollIdRef.current !== rollId) return;
+        if (!shared) {
+          runCpuFallback();
+          return;
+        }
+
+        let gpuRenderer: WebGPUFlameRenderer;
+        try {
+          gpuRenderer = new WebGPUFlameRenderer(shared, null);
+          gpuRenderer.setTargetSamples(0);
+          gpuRenderer.resize(CARD_WIDTH, CARD_HEIGHT);
+          gpuRendererRef.current = gpuRenderer;
+        } catch {
+          runCpuFallback();
+          return;
+        }
+
+        let cpuFallbackCanvas: HTMLCanvasElement | null = null;
+        let cpuFallbackRenderer: FlameRenderer | null = null;
+
+        try {
+          for (let currentIndex = 0; currentIndex < nextPresets.length; currentIndex++) {
+            if (rollIdRef.current !== rollId) return;
+            // Yield a frame first so canvas refs mount cleanly
+            await new Promise<void>((res) => {
+              rafIdRef.current = requestAnimationFrame(() => {
+                rafIdRef.current = null;
+                res();
+              });
+            });
+            if (rollIdRef.current !== rollId) return;
+
+            const preset = nextPresets[currentIndex];
+            const targetCanvas = cardCanvasRefs.current[currentIndex];
+            const effectiveCamera = resolveCamera(preset);
+
+            if (hasSubflameTransform(preset.transforms, preset.finalTransforms)) {
+              if (!cpuFallbackRenderer) {
+                cpuFallbackCanvas = document.createElement('canvas');
+                cpuFallbackRenderer = new FlameRenderer(cpuFallbackCanvas);
+                cpuFallbackRenderer.resize(CARD_WIDTH, CARD_HEIGHT);
+              }
+              cpuFallbackRenderer.setTransforms(preset.transforms);
+              cpuFallbackRenderer.setFinalTransforms(preset.finalTransforms);
+              cpuFallbackRenderer.setCamera(effectiveCamera);
+              cpuFallbackRenderer.setColoringMode(preset.coloringMode ?? 'ifs');
+              cpuFallbackRenderer.setColorScale(preset.colorScale ?? 1);
+              cpuFallbackRenderer.setGradientLUT(buildGradientLUT(preset.gradientStops));
+              cpuFallbackRenderer.setToneMapping(preset.toneMapping);
+              cpuFallbackRenderer.setTransparentBackground(false);
+              cpuFallbackRenderer.setSolidShading(
+                preset.shading3D ?? DEFAULT_SOLID_SHADING_SETTINGS
+              );
+              cpuFallbackRenderer.accumulatePass(SAMPLES_PER_CARD);
+              cpuFallbackRenderer.renderToCanvas();
+              if (targetCanvas && cpuFallbackCanvas) {
+                const ctx = targetCanvas.getContext('2d');
+                if (ctx) {
+                  ctx.clearRect(0, 0, CARD_WIDTH, CARD_HEIGHT);
+                  ctx.drawImage(cpuFallbackCanvas, 0, 0, CARD_WIDTH, CARD_HEIGHT);
+                }
+              }
+            } else {
+              gpuRenderer.setTransforms(preset.transforms);
+              gpuRenderer.setFinalTransforms(preset.finalTransforms);
+              gpuRenderer.setCamera(effectiveCamera);
+              gpuRenderer.setColoringMode(preset.coloringMode ?? 'ifs');
+              gpuRenderer.setColorScale(preset.colorScale ?? 1);
+              gpuRenderer.setGradientLUT(buildGradientLUT(preset.gradientStops));
+              gpuRenderer.setToneMapping(preset.toneMapping);
+              gpuRenderer.setTransparentBackground(false);
+              gpuRenderer.setSolidShading(
+                preset.shading3D ?? DEFAULT_SOLID_SHADING_SETTINGS
+              );
+              gpuRenderer.accumulatePass(SAMPLES_PER_CARD);
+              const imgData = await gpuRenderer.readbackImageData();
+              if (rollIdRef.current !== rollId) return;
+              if (targetCanvas) {
+                const ctx = targetCanvas.getContext('2d');
+                if (ctx) {
+                  ctx.putImageData(imgData, 0, 0);
+                }
+              }
+            }
+
+            setRenderedFlags((prev) =>
+              prev.map((done, idx) => (idx === currentIndex ? true : done))
+            );
+          }
+          if (rollIdRef.current === rollId) {
+            setIsRolling(false);
+          }
+        } finally {
+          if (gpuRendererRef.current === gpuRenderer) {
+            gpuRendererRef.current = null;
+          }
+          gpuRenderer.dispose();
+        }
+      })();
     },
-    [cancelPendingRender]
+    [cancelPendingRender, preferredBackend]
   );
 
   const rollBatch = useCallback(
