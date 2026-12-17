@@ -8,7 +8,6 @@ import type {
   ToneMapping,
   Transform,
 } from '../../types/flame';
-import { denoiseHistogram } from '../denoiser';
 import {
   cloneSolidShadingSettings,
   DEFAULT_DENOISE_STRENGTH,
@@ -31,6 +30,7 @@ import {
   GPU_MAP_MODE,
   type GPUBufferLike,
   type GPUCanvasContextLike,
+  type GPUCommandEncoderLike,
   type GPUComputePipelineLike,
   type GPUDeviceLike,
   type GPURenderPipelineLike,
@@ -42,6 +42,7 @@ import {
   WGSL_BLOOM_COMPOSITE,
   WGSL_BLOOM_EXTRACT,
   WGSL_CLEAR_BUFFERS,
+  WGSL_DENOISE_AND_TONEMAP,
   WGSL_POST_GRADE,
   WGSL_PRESENT_RENDER,
   WGSL_TONEMAP_AND_SHADE,
@@ -51,7 +52,6 @@ import {
 } from './wgslDisplay';
 import {
   buildChaosComputeWGSL,
-  GPU_HIST_COLOR_SCALE,
   packTransformsForGPU,
   type PackedGPUTransforms,
 } from './wgslVariations';
@@ -142,8 +142,6 @@ export class WebGPUFlameRenderer {
   private _denoiseEnabled = true;
   private _denoiseStrength = DEFAULT_DENOISE_STRENGTH;
   private _isDenoised = false;
-  private denoiseInFlight = false;
-  private denoiseGeneration = 0;
   private dispatchCounter = 1;
   private disposed = false;
 
@@ -153,6 +151,7 @@ export class WebGPUFlameRenderer {
   private readonly clearPipeline: GPUComputePipelineLike;
   private readonly zRangePipeline: GPUComputePipelineLike;
   private readonly toneMapPipeline: GPUComputePipelineLike;
+  private readonly denoiseTonePipeline: GPUComputePipelineLike;
   private readonly postGradePipeline: GPUComputePipelineLike;
   private readonly bloomExtractPipeline: GPUComputePipelineLike;
   private readonly bloomBlurHPipeline: GPUComputePipelineLike;
@@ -166,6 +165,7 @@ export class WebGPUFlameRenderer {
   private zRangeUniformBuf: GPUBufferLike;
   private zRangeBuf: GPUBufferLike;
   private toneUniformBuf: GPUBufferLike;
+  private denoiseUniformBuf: GPUBufferLike;
   private postGradeUniformBuf: GPUBufferLike;
   private postLUTBuf: GPUBufferLike;
   private bloomUniformBuf: GPUBufferLike;
@@ -222,6 +222,10 @@ export class WebGPUFlameRenderer {
       'tonemap-shade',
       WGSL_TONEMAP_AND_SHADE
     );
+    this.denoiseTonePipeline = webgpuDeviceManager.getOrCreateComputePipeline(
+      'denoise-tonemap',
+      WGSL_DENOISE_AND_TONEMAP
+    );
     this.postGradePipeline = webgpuDeviceManager.getOrCreateComputePipeline(
       'post-grade',
       WGSL_POST_GRADE
@@ -267,6 +271,10 @@ export class WebGPUFlameRenderer {
     });
     this.toneUniformBuf = this.device.createBuffer({
       size: 96,
+      usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
+    });
+    this.denoiseUniformBuf = this.device.createBuffer({
+      size: 64,
       usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
     });
     this.postGradeUniformBuf = this.device.createBuffer({
@@ -358,7 +366,6 @@ export class WebGPUFlameRenderer {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.denoiseGeneration += 1;
     this.onStateChange = null;
     try {
       this.gpuCtx?.unconfigure?.();
@@ -371,6 +378,7 @@ export class WebGPUFlameRenderer {
       this.zRangeUniformBuf,
       this.zRangeBuf,
       this.toneUniformBuf,
+      this.denoiseUniformBuf,
       this.postGradeUniformBuf,
       this.postLUTBuf,
       this.bloomUniformBuf,
@@ -606,7 +614,7 @@ export class WebGPUFlameRenderer {
   public setToneMapping(toneMapping: ToneMapping): void {
     this.toneMapping = { ...toneMapping };
     if (this._isDenoised) {
-      void this.triggerDenoiseAsync();
+      this.runDenoiseGPU(this.gpuCtx !== null);
     } else {
       this.renderToCanvas();
     }
@@ -617,7 +625,7 @@ export class WebGPUFlameRenderer {
       this.gradientLUT = lut;
       this.uploadGradientLUT();
       if (this._isDenoised) {
-        void this.triggerDenoiseAsync();
+        this.runDenoiseGPU(this.gpuCtx !== null);
       } else {
         this.renderToCanvas();
       }
@@ -644,7 +652,7 @@ export class WebGPUFlameRenderer {
   public setTransparentBackground(transparent: boolean): void {
     this.transparentBackground = transparent;
     if (this._isDenoised) {
-      void this.triggerDenoiseAsync();
+      this.runDenoiseGPU(this.gpuCtx !== null);
     } else {
       this.renderToCanvas();
     }
@@ -721,7 +729,7 @@ export class WebGPUFlameRenderer {
         this.renderToCanvas();
         this.emitStateChange();
       } else if (enabled && this.isTargetReached() && !this._isDenoised) {
-        void this.triggerDenoiseAsync();
+        this.runDenoiseGPU(this.gpuCtx !== null);
       }
     }
   }
@@ -734,13 +742,13 @@ export class WebGPUFlameRenderer {
     this._denoiseStrength = clamped;
 
     if (this._isDenoised && this.plottedSamples > 0) {
-      void this.triggerDenoiseAsync();
+      this.runDenoiseGPU(this.gpuCtx !== null);
     }
   }
 
   public denoiseNow(): void {
     if (this.plottedSamples <= 0 || this.solidShading.mode !== 'flame') return;
-    void this.triggerDenoiseAsync();
+    this.runDenoiseGPU(this.gpuCtx !== null);
   }
 
   public setPaused(paused: boolean): void {
@@ -783,7 +791,7 @@ export class WebGPUFlameRenderer {
         this.plottedSamples > 0 &&
         this.solidShading.mode === 'flame'
       ) {
-        void this.triggerDenoiseAsync();
+        this.runDenoiseGPU(this.gpuCtx !== null);
       }
     } else {
       this.totalSamples = this.plottedSamples;
@@ -799,8 +807,6 @@ export class WebGPUFlameRenderer {
 
   public resetHistogram(): void {
     if (this.disposed) return;
-    this.denoiseGeneration += 1;
-    this.denoiseInFlight = false;
     const pixelCount = this.width * this.height;
 
     const clearParams = new Uint32Array([pixelCount, Z_EMPTY_ORDERED_U32, 1, 0]);
@@ -1345,9 +1351,9 @@ export class WebGPUFlameRenderer {
         (this._isPaused && this._isDenoised));
 
     if (shouldDenoise) {
-      if (!this._isDenoised && !this.denoiseInFlight) {
-        void this.triggerDenoiseAsync();
-      } else if (this._isDenoised && this.denoisedPixelBuf) {
+      if (!this._isDenoised) {
+        this.runDenoiseGPU(this.gpuCtx !== null);
+      } else if (this.denoisedPixelBuf) {
         this.presentDisplayOnly();
       }
       return;
@@ -1380,29 +1386,24 @@ export class WebGPUFlameRenderer {
     return copy;
   }
 
-  public async readbackHistogramFloat32(): Promise<Float32Array> {
+  private encodeDenoiseAndToneMapPass(enc: GPUCommandEncoderLike): GPUBufferLike {
     const pixelCount = this.width * this.height;
-    const bytes = await this.readbackBuffer(this.histBuf, pixelCount * 8);
-    const u32 = new Uint32Array(bytes.buffer, bytes.byteOffset, pixelCount * 2);
-    const out = new Float32Array(pixelCount * 2);
-    const invScale = 1 / GPU_HIST_COLOR_SCALE;
-    for (let i = 0; i < pixelCount; i++) {
-      out[i * 2] = u32[i * 2] * invScale;
-      out[i * 2 + 1] = u32[i * 2 + 1];
+    const byteSize = pixelCount * 4;
+    if (!this.denoisedPixelBuf || this.denoisedPixelBuf.size < byteSize) {
+      this.denoisedPixelBuf?.destroy();
+      this.denoisedPixelBuf = this.device.createBuffer({
+        size: byteSize,
+        usage:
+          GPU_BUFFER_USAGE.STORAGE |
+          GPU_BUFFER_USAGE.COPY_DST |
+          GPU_BUFFER_USAGE.COPY_SRC,
+      });
     }
-    return out;
-  }
 
-  private toneMapHistogramCPU(hist: Float32Array): Uint8ClampedArray {
-    const pixelCount = this.width * this.height;
-    const data = new Uint8ClampedArray(pixelCount * 4);
-    const lut = this.gradientLUT;
-    const transparent = this.transparentBackground;
     const gamma = Math.max(0.2, this.toneMapping.gamma);
     const invGamma = 1 / gamma;
     const brightness = Math.max(0.05, this.toneMapping.brightness);
     const vibrancy = Math.max(0, Math.min(1, this.toneMapping.vibrancy));
-    const oneMinusVib = 1 - vibrancy;
 
     const minDim = this.getScaleMinDim();
     const baseScale = minDim * 0.5 * 0.7;
@@ -1413,95 +1414,78 @@ export class WebGPUFlameRenderer {
       (this.plottedSamples / Math.max(1, pixelCount)) * densityScale
     );
     const normFactor = 1 / avgSamplesPerPixel;
-    const logRangeScale = 0.34;
-    const inv255 = 1 / 255;
 
-    for (let i = 0; i < pixelCount; i++) {
-      const idx = i * 4;
-      const count = hist[i * 2 + 1];
-      if (count <= 0) {
-        if (!transparent) {
-          data[idx] = 7;
-          data[idx + 1] = 8;
-          data[idx + 2] = 11;
-          data[idx + 3] = 255;
-        }
-        continue;
-      }
+    const rawStrength = Number.isFinite(this._denoiseStrength) ? this._denoiseStrength : 0;
+    const clampedStrength = rawStrength > 0 ? Math.max(0.05, Math.min(1.0, rawStrength)) : 0;
+    const bypassThreshold = 4 * (0.6 + 0.4 * clampedStrength);
+    const maxRadius = clampedStrength >= 0.8 ? 2 : 1;
+    const sigmaSpatial1 = Math.max(0.6, 0.5 + 0.35 * clampedStrength);
+    const sigmaSpatial2 = Math.max(0.85, 0.75 + 0.45 * clampedStrength);
+    const sigmaColor = 0.14 + clampedStrength * 0.16;
 
-      const normAlpha = count * normFactor;
-      const logDensity = Math.log10(1 + normAlpha * brightness) * logRangeScale;
-      const alpha = logDensity > 1 ? 1 : logDensity;
-      const alphaGamma = Math.pow(alpha, invGamma);
+    const uBuf = new ArrayBuffer(64);
+    const u32 = new Uint32Array(uBuf);
+    const i32 = new Int32Array(uBuf);
+    const f32 = new Float32Array(uBuf);
+    u32[0] = this.width;
+    u32[1] = this.height;
+    u32[2] = this.transparentBackground ? 1 : 0;
+    i32[3] = maxRadius;
+    f32[4] = invGamma;
+    f32[5] = brightness;
+    f32[6] = vibrancy;
+    f32[7] = normFactor;
+    f32[8] = bypassThreshold;
+    f32[9] = 1 / (2 * sigmaSpatial1 * sigmaSpatial1);
+    f32[10] = 1 / (2 * sigmaSpatial2 * sigmaSpatial2);
+    f32[11] = 1 / (2 * sigmaColor * sigmaColor);
+    f32[12] = clampedStrength;
+    f32[13] = 0;
+    f32[14] = 0;
+    f32[15] = 0;
 
-      const avgColorRaw = hist[i * 2] / count;
-      const avgColor = avgColorRaw < 0 ? 0 : avgColorRaw > 1 ? 1 : avgColorRaw;
-      const lutPos = avgColor * 255;
-      const lutIdx = lutPos >= 255 ? 254 : Math.floor(lutPos);
-      const frac = lutPos - lutIdx;
-      const b0 = lutIdx * 3;
-      const b1 = b0 + 3;
-      const avgR = (lut[b0] + (lut[b1] - lut[b0]) * frac) * inv255;
-      const avgG = (lut[b0 + 1] + (lut[b1 + 1] - lut[b0 + 1]) * frac) * inv255;
-      const avgB = (lut[b0 + 2] + (lut[b1 + 2] - lut[b0 + 2]) * frac) * inv255;
+    this.device.queue.writeBuffer(this.denoiseUniformBuf, 0, uBuf);
 
-      if (transparent) {
-        data[idx] = Math.min(255, Math.max(0, (vibrancy * avgR + oneMinusVib * Math.pow(avgR, invGamma)) * 255));
-        data[idx + 1] = Math.min(255, Math.max(0, (vibrancy * avgG + oneMinusVib * Math.pow(avgG, invGamma)) * 255));
-        data[idx + 2] = Math.min(255, Math.max(0, (vibrancy * avgB + oneMinusVib * Math.pow(avgB, invGamma)) * 255));
-        data[idx + 3] = Math.min(255, Math.max(0, alphaGamma * 255));
-      } else {
-        const rOut = vibrancy * (avgR * alphaGamma) + oneMinusVib * Math.pow(Math.min(1, avgR * alpha), invGamma);
-        const gOut = vibrancy * (avgG * alphaGamma) + oneMinusVib * Math.pow(Math.min(1, avgG * alpha), invGamma);
-        const bOut = vibrancy * (avgB * alphaGamma) + oneMinusVib * Math.pow(Math.min(1, avgB * alpha), invGamma);
-        data[idx] = Math.min(255, Math.max(0, 7 + rOut * 248));
-        data[idx + 1] = Math.min(255, Math.max(0, 8 + gOut * 247));
-        data[idx + 2] = Math.min(255, Math.max(0, 11 + bOut * 244));
-        data[idx + 3] = 255;
-      }
+    const pass = enc.beginComputePass({ label: 'OpenFlame GPU Denoise + ToneMap' });
+    pass.setPipeline(this.denoiseTonePipeline);
+    pass.setBindGroup(
+      0,
+      this.device.createBindGroup({
+        layout: this.denoiseTonePipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.denoiseUniformBuf } },
+          { binding: 1, resource: { buffer: this.histBuf } },
+          { binding: 2, resource: { buffer: this.gradientLUTBuf } },
+          { binding: 3, resource: { buffer: this.denoisedPixelBuf } },
+        ],
+      })
+    );
+    pass.dispatchWorkgroups(Math.ceil(this.width / 16), Math.ceil(this.height / 16));
+    pass.end();
+
+    return this.denoisedPixelBuf;
+  }
+
+  private runDenoiseGPU(presentToCanvas: boolean): void {
+    if (this.disposed || this.plottedSamples <= 0 || this.solidShading.mode !== 'flame') {
+      return;
     }
-    return data;
+    const enc = this.device.createCommandEncoder({ label: 'OpenFlame GPU Denoise' });
+    const denoisedBuf = this.encodeDenoiseAndToneMapPass(enc);
+    if (presentToCanvas) {
+      this.encodePostAndPresent(enc, denoisedBuf, true);
+    }
+    this.device.queue.submit([enc.finish()]);
+    this._isDenoised = true;
+    this.emitStateChange();
   }
 
   public async triggerDenoiseAsync(): Promise<void> {
     if (this.disposed || this.plottedSamples <= 0 || this.solidShading.mode !== 'flame') {
       return;
     }
-    const gen = this.denoiseGeneration;
-    this.denoiseInFlight = true;
-    try {
-      const hist = await this.readbackHistogramFloat32();
-      if (this.disposed || gen !== this.denoiseGeneration) return;
-
-      const denoisedHist = denoiseHistogram(
-        hist,
-        this.width,
-        this.height,
-        this._denoiseStrength
-      );
-      const rgba = this.toneMapHistogramCPU(denoisedHist);
-      if (this.disposed || gen !== this.denoiseGeneration) return;
-
-      const byteSize = this.width * this.height * 4;
-      if (!this.denoisedPixelBuf || this.denoisedPixelBuf.size < byteSize) {
-        this.denoisedPixelBuf?.destroy();
-        this.denoisedPixelBuf = this.device.createBuffer({
-          size: byteSize,
-          usage:
-            GPU_BUFFER_USAGE.STORAGE |
-            GPU_BUFFER_USAGE.COPY_DST |
-            GPU_BUFFER_USAGE.COPY_SRC,
-        });
-      }
-      this.device.queue.writeBuffer(this.denoisedPixelBuf, 0, rgba);
-      this._isDenoised = true;
-      this.presentDisplayOnly();
-      this.emitStateChange();
-    } finally {
-      if (gen === this.denoiseGeneration) {
-        this.denoiseInFlight = false;
-      }
-    }
+    this.runDenoiseGPU(this.gpuCtx !== null);
+    await this.waitIdle();
   }
 
   public async readbackImageData(): Promise<ImageData> {

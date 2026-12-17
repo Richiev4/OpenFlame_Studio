@@ -381,6 +381,179 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
+export const WGSL_DENOISE_AND_TONEMAP = `
+const INV_COLOR_SCALE: f32 = ${(1 / GPU_HIST_COLOR_SCALE).toFixed(10)};
+const INV_LN10: f32 = 0.43429448190325182765;
+const BG_R: f32 = 7.0;
+const BG_G: f32 = 8.0;
+const BG_B: f32 = 11.0;
+const NOISE_FLOOR: f32 = 0.5;
+const CORE_JUMP_RATIO: f32 = 5.656854249492381;
+
+struct DenoiseToneUniforms {
+  width: u32,
+  height: u32,
+  transparent: u32,
+  maxRadius: i32,
+  invGamma: f32,
+  brightness: f32,
+  vibrancy: f32,
+  normFactor: f32,
+  bypassThreshold: f32,
+  invTwoSigmaSpatial1Sq: f32,
+  invTwoSigmaSpatial2Sq: f32,
+  invTwoSigmaColorSq: f32,
+  strength: f32,
+  pad0: f32,
+  pad1: f32,
+  pad2: f32,
+};
+
+@group(0) @binding(0) var<uniform> u: DenoiseToneUniforms;
+@group(0) @binding(1) var<storage, read> histBuf: array<u32>;
+@group(0) @binding(2) var<storage, read> gradientLUT: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> outPixels: array<u32>;
+
+fn packRgba8(r: f32, g: f32, b: f32, a: f32) -> u32 {
+  let rb = u32(clamp(round(r), 0.0, 255.0));
+  let gb = u32(clamp(round(g), 0.0, 255.0));
+  let bb = u32(clamp(round(b), 0.0, 255.0));
+  let ab = u32(clamp(round(a), 0.0, 255.0));
+  return rb | (gb << 8u) | (bb << 16u) | (ab << 24u);
+}
+
+fn sampleGradient(posRaw: f32) -> vec3<f32> {
+  let pos = clamp(posRaw, 0.0, 1.0) * 255.0;
+  let idx = min(254u, u32(floor(pos)));
+  let frac = pos - f32(idx);
+  let c0 = gradientLUT[idx].rgb;
+  let c1 = gradientLUT[idx + 1u].rgb;
+  return mix(c0, c1, frac);
+}
+
+fn fastExpNeg(x: f32) -> f32 {
+  if (x <= 0.0) { return 1.0; }
+  if (x >= 12.0) { return 0.0; }
+  return exp(-x);
+}
+
+@compute @workgroup_size(16, 16)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let x = gid.x;
+  let y = gid.y;
+  if (x >= u.width || y >= u.height) {
+    return;
+  }
+
+  let idx = y * u.width + x;
+  let transp = u.transparent != 0u;
+  let bgPixel = select(packRgba8(BG_R, BG_G, BG_B, 255.0), 0u, transp);
+
+  let centerHits = f32(histBuf[idx * 2u + 1u]);
+  if (centerHits <= 0.0) {
+    outPixels[idx] = bgPixel;
+    return;
+  }
+
+  var finalHits: f32 = centerHits;
+  var finalAvgColor: f32 = clamp((f32(histBuf[idx * 2u]) * INV_COLOR_SCALE) / centerHits, 0.0, 1.0);
+
+  if (u.strength > 0.0 && centerHits < u.bypassThreshold) {
+    let radius: i32 = select(1, u.maxRadius, centerHits <= 1.5);
+    let invTwoSigmaSpatialSq = select(u.invTwoSigmaSpatial1Sq, u.invTwoSigmaSpatial2Sq, radius >= 2);
+    let centerColor = (f32(histBuf[idx * 2u]) * INV_COLOR_SCALE) / centerHits;
+    let coreJumpLimit = (centerHits + 1.0) * CORE_JUMP_RATIO;
+
+    let ix = i32(x);
+    let iy = i32(y);
+    let minY = max(0, iy - radius);
+    let maxY = min(i32(u.height) - 1, iy + radius);
+    let minX = max(0, ix - radius);
+    let maxX = min(i32(u.width) - 1, ix + radius);
+
+    var sumSpatialWeight: f32 = 0.0;
+    var sumDensity: f32 = 0.0;
+    var sumColorWeight: f32 = 0.0;
+    var sumColor: f32 = 0.0;
+    var neighborHitCount: u32 = 0u;
+
+    for (var ny = minY; ny <= maxY; ny = ny + 1) {
+      let dy = f32(ny - iy);
+      let dySq = dy * dy;
+      let nRowOffset = u32(ny) * u.width;
+
+      for (var nx = minX; nx <= maxX; nx = nx + 1) {
+        let dx = f32(nx - ix);
+        let spatialWeight = exp(-(dx * dx + dySq) * invTwoSigmaSpatialSq);
+        let nIdx = (nRowOffset + u32(nx)) * 2u;
+        let nHits = f32(histBuf[nIdx + 1u]);
+
+        if (nHits > 0.0) {
+          var densityWeight = spatialWeight;
+          if (nHits > coreJumpLimit) {
+            let logRatio = log2((nHits + 1.0) / (centerHits + 1.0));
+            densityWeight = densityWeight * fastExpNeg((logRatio - 2.5) * 0.85);
+          }
+          sumSpatialWeight = sumSpatialWeight + densityWeight;
+          sumDensity = sumDensity + nHits * densityWeight;
+
+          if (nx != ix || ny != iy) {
+            neighborHitCount = neighborHitCount + 1u;
+          }
+
+          let nColor = (f32(histBuf[nIdx]) * INV_COLOR_SCALE) / nHits;
+          let dColor = centerColor - nColor;
+          let rangeWeight = fastExpNeg(dColor * dColor * u.invTwoSigmaColorSq);
+          let colorWeight = spatialWeight * nHits * rangeWeight;
+
+          sumColorWeight = sumColorWeight + colorWeight;
+          sumColor = sumColor + nColor * colorWeight;
+        } else {
+          sumSpatialWeight = sumSpatialWeight + spatialWeight;
+        }
+      }
+    }
+
+    if (centerHits < NOISE_FLOOR && neighborHitCount == 0u) {
+      outPixels[idx] = bgPixel;
+      return;
+    }
+
+    if (sumSpatialWeight > 0.0 && sumColorWeight > 0.0) {
+      finalHits = sumDensity / sumSpatialWeight;
+      finalAvgColor = clamp(sumColor / sumColorWeight, 0.0, 1.0);
+    } else {
+      outPixels[idx] = bgPixel;
+      return;
+    }
+  }
+
+  let normAlpha = finalHits * u.normFactor;
+  let logDensity = log(1.0 + normAlpha * u.brightness) * INV_LN10 * 0.34;
+  let alpha = min(1.0, logDensity);
+  let alphaGamma = pow(max(alpha, 0.0), u.invGamma);
+  let avgRgb = sampleGradient(finalAvgColor);
+  let oneMinusVib = 1.0 - u.vibrancy;
+
+  if (transp) {
+    let rCol = u.vibrancy * avgRgb.r + oneMinusVib * pow(max(avgRgb.r, 0.0), u.invGamma);
+    let gCol = u.vibrancy * avgRgb.g + oneMinusVib * pow(max(avgRgb.g, 0.0), u.invGamma);
+    let bCol = u.vibrancy * avgRgb.b + oneMinusVib * pow(max(avgRgb.b, 0.0), u.invGamma);
+    outPixels[idx] = packRgba8(rCol * 255.0, gCol * 255.0, bCol * 255.0, alphaGamma * 255.0);
+  } else {
+    let rOut = u.vibrancy * (avgRgb.r * alphaGamma) + oneMinusVib * pow(min(1.0, avgRgb.r * alpha), u.invGamma);
+    let gOut = u.vibrancy * (avgRgb.g * alphaGamma) + oneMinusVib * pow(min(1.0, avgRgb.g * alpha), u.invGamma);
+    let bOut = u.vibrancy * (avgRgb.b * alphaGamma) + oneMinusVib * pow(min(1.0, avgRgb.b * alpha), u.invGamma);
+    outPixels[idx] = packRgba8(
+      BG_R + rOut * (255.0 - BG_R),
+      BG_G + gOut * (255.0 - BG_G),
+      BG_B + bOut * (255.0 - BG_B),
+      255.0
+    );
+  }
+}
+`;
+
 export const WGSL_POST_GRADE = `
 struct PostGradeUniforms {
   pixelCount: u32,

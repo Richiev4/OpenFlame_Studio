@@ -89,7 +89,6 @@ import {
   loadRecentScriptKeys,
   loadSavedFlames,
   loadSavedScripts,
-  parseFlameImportJson,
   persistFavoriteScriptKeys,
   persistRecentScriptKeys,
   persistSavedFlames,
@@ -1364,18 +1363,27 @@ export default function App() {
     commitSavedFlames([]);
   }, [activeSavedFlame, commitSavedFlames]);
 
-  const handleImportFlameFile = useCallback(
-    async (file: File): Promise<{ kind: 'single' | 'library'; count: number }> => {
-      const text = await file.text();
-      const result = parseFlameImportJson(text, file.name);
-      commitSavedFlames([...result.flames, ...savedFlames]);
-      if (result.kind === 'single') {
-        setSavedModalOpen(false);
-        requestFlameSwitch(result.flames[0]);
+  const handleImportFlames = useCallback(
+    (
+      flames: SavedFlame[],
+      kind: 'single' | 'library',
+      mode: 'merge' | 'overwrite'
+    ): boolean => {
+      if (mode === 'overwrite') {
+        if (activeSavedFlame) {
+          setCustomFlameName(activeSavedFlame.name);
+          setBaselineFlameName(activeSavedFlame.name);
+        }
+        return commitSavedFlames(flames);
       }
-      return { kind: result.kind, count: result.flames.length };
+      const ok = commitSavedFlames([...flames, ...savedFlames]);
+      if (kind === 'single' && flames[0]) {
+        setSavedModalOpen(false);
+        requestFlameSwitch(flames[0]);
+      }
+      return ok;
     },
-    [commitSavedFlames, requestFlameSwitch, savedFlames]
+    [activeSavedFlame, commitSavedFlames, requestFlameSwitch, savedFlames]
   );
 
   const handleConfirmSwitchUpdateExisting = useCallback(
@@ -2983,7 +2991,7 @@ export default function App() {
         onExportSavedJson={exportFlameToJson}
         onExportLibraryJson={handleExportLibraryJson}
         onClearLibrary={handleClearLibrary}
-        onImportJsonFile={handleImportFlameFile}
+        onImportFlames={handleImportFlames}
       />
       <ImportFlameModal
         open={importFlameModalOpen}

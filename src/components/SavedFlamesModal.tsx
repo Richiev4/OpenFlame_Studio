@@ -7,15 +7,23 @@ import {
   Download,
   FolderOpen,
   FolderPlus,
+  GitMerge,
   Pencil,
   RefreshCw,
+  Replace,
   Save,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { buildGradientCSS } from '../engine/gradient';
+import { parseFlameImportJson } from '../engine/storage';
 import type { SavedFlame } from '../types/flame';
+
+interface PendingLibraryImport {
+  fileName: string;
+  flames: SavedFlame[];
+}
 
 interface SavedFlamesModalProps {
   open: boolean;
@@ -33,7 +41,11 @@ interface SavedFlamesModalProps {
   onExportSavedJson: (flame: SavedFlame) => void;
   onExportLibraryJson: () => void;
   onClearLibrary: () => void;
-  onImportJsonFile: (file: File) => Promise<{ kind: 'single' | 'library'; count: number }>;
+  onImportFlames: (
+    flames: SavedFlame[],
+    kind: 'single' | 'library',
+    mode: 'merge' | 'overwrite'
+  ) => boolean;
 }
 
 function formatSavedDate(timestamp: number): string {
@@ -65,16 +77,20 @@ export const SavedFlamesModal: React.FC<SavedFlamesModalProps> = ({
   onExportSavedJson,
   onExportLibraryJson,
   onClearLibrary,
-  onImportJsonFile,
+  onImportFlames,
 }) => {
   const [nameInput, setNameInput] = useState(defaultName);
   const [localError, setLocalError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [backupExportedInConfirm, setBackupExportedInConfirm] = useState(false);
+  const [pendingLibraryImport, setPendingLibraryImport] =
+    useState<PendingLibraryImport | null>(null);
+  const [backupExportedInImport, setBackupExportedInImport] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const libraryFileInputRef = useRef<HTMLInputElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const editInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -87,6 +103,8 @@ export const SavedFlamesModal: React.FC<SavedFlamesModalProps> = ({
     setFeedback(null);
     setConfirmClearOpen(false);
     setBackupExportedInConfirm(false);
+    setPendingLibraryImport(null);
+    setBackupExportedInImport(false);
     setEditingId(null);
     setEditingName('');
     window.setTimeout(() => nameInputRef.current?.select(), 0);
@@ -113,12 +131,18 @@ export const SavedFlamesModal: React.FC<SavedFlamesModalProps> = ({
           setEditingName('');
           return;
         }
+        if (pendingLibraryImport) {
+          e.stopPropagation();
+          setPendingLibraryImport(null);
+          setBackupExportedInImport(false);
+          return;
+        }
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [editingId, open, onClose]);
+  }, [editingId, open, onClose, pendingLibraryImport]);
 
   if (!open) return null;
 
@@ -170,23 +194,73 @@ export const SavedFlamesModal: React.FC<SavedFlamesModalProps> = ({
     setFeedback(`Updated "${finalName}"`);
   };
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const processImportedFile = async (file: File, libraryOnly: boolean) => {
     setLocalError(null);
     setFeedback(null);
     try {
-      const result = await onImportJsonFile(file);
-      if (result.kind === 'library') {
-        setFeedback(
-          `Imported ${result.count} ${result.count === 1 ? 'flame' : 'flames'} from "${file.name}"`
+      const text = await file.text();
+      const result = parseFlameImportJson(text, file.name);
+      if (libraryOnly && result.kind !== 'library') {
+        setLocalError(
+          'This file is a single flame JSON, not a library backup. Use Import JSON in the header to load a single flame.'
         );
-      } else {
+        return;
+      }
+
+      if (result.kind === 'library') {
+        if (savedFlames.length > 0) {
+          setConfirmClearOpen(false);
+          setBackupExportedInConfirm(false);
+          setBackupExportedInImport(false);
+          setPendingLibraryImport({ fileName: file.name, flames: result.flames });
+          return;
+        }
+        const ok = onImportFlames(result.flames, 'library', 'overwrite');
+        if (ok) {
+          setFeedback(
+            `Imported ${result.flames.length} ${result.flames.length === 1 ? 'flame' : 'flames'} from "${file.name}"`
+          );
+        }
+        return;
+      }
+
+      const ok = onImportFlames(result.flames, 'single', 'merge');
+      if (ok) {
         setFeedback(`Imported "${file.name}"`);
       }
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : 'Failed to import flame file.');
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await processImportedFile(file, false);
+  };
+
+  const handleLibraryFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await processImportedFile(file, true);
+  };
+
+  const handleResolvePendingLibraryImport = (mode: 'merge' | 'overwrite') => {
+    if (!pendingLibraryImport) return;
+    const { fileName, flames } = pendingLibraryImport;
+    setLocalError(null);
+    setPendingLibraryImport(null);
+    setBackupExportedInImport(false);
+    const ok = onImportFlames(flames, 'library', mode);
+    if (ok) {
+      const unit = flames.length === 1 ? 'flame' : 'flames';
+      setFeedback(
+        mode === 'merge'
+          ? `Merged ${flames.length} ${unit} from "${fileName}" into library`
+          : `Replaced library with ${flames.length} ${unit} from "${fileName}"`
+      );
     }
   };
 
@@ -335,6 +409,22 @@ export const SavedFlamesModal: React.FC<SavedFlamesModalProps> = ({
             {savedFlames.length === 1 ? 'flame' : 'flames'})
           </span>
           <div className="flex items-center gap-1.5">
+            <input
+              ref={libraryFileInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={handleLibraryFileChange}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => libraryFileInputRef.current?.click()}
+              title="Import a previously exported flame library backup JSON"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded bg-[#141821] hover:bg-[#1a1f2b] text-slate-300 hover:text-slate-100 border border-[#262d3d] transition-colors cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 text-amber-400" />
+              Import Library
+            </button>
             <button
               type="button"
               disabled={savedFlames.length === 0}
@@ -350,6 +440,8 @@ export const SavedFlamesModal: React.FC<SavedFlamesModalProps> = ({
               disabled={savedFlames.length === 0}
               onClick={() => {
                 setLocalError(null);
+                setPendingLibraryImport(null);
+                setBackupExportedInImport(false);
                 setBackupExportedInConfirm(false);
                 setConfirmClearOpen((prev) => !prev);
               }}
@@ -361,6 +453,65 @@ export const SavedFlamesModal: React.FC<SavedFlamesModalProps> = ({
             </button>
           </div>
         </div>
+
+        {pendingLibraryImport && savedFlames.length > 0 && (
+          <div className="px-5 py-3.5 bg-amber-950/30 border-b border-amber-700/50 space-y-2.5 shrink-0">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-1 text-xs">
+                <p className="font-semibold text-amber-100">
+                  Import library &ldquo;{pendingLibraryImport.fileName}&rdquo;?
+                </p>
+                <p className="text-amber-200/80 leading-relaxed">
+                  This file contains {pendingLibraryImport.flames.length}{' '}
+                  {pendingLibraryImport.flames.length === 1 ? 'flame' : 'flames'}, and
+                  your current library already has {savedFlames.length} saved{' '}
+                  {savedFlames.length === 1 ? 'flame' : 'flames'}. Merge them together or
+                  overwrite your existing library?
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  onExportLibraryJson();
+                  setBackupExportedInImport(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded bg-[#141821] hover:bg-[#1a1f2b] text-amber-300 border border-amber-500/40 transition-colors cursor-pointer mr-auto"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {backupExportedInImport ? 'Backup Exported' : 'Export Backup First'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingLibraryImport(null);
+                  setBackupExportedInImport(false);
+                }}
+                className="px-2.5 py-1 text-xs font-medium rounded bg-[#141821] hover:bg-[#1c2230] text-slate-300 border border-[#262d3d] transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => handleResolvePendingLibraryImport('merge')}
+                className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded bg-amber-500 hover:bg-amber-400 text-[#090b0f] transition-colors cursor-pointer"
+              >
+                <GitMerge className="w-3.5 h-3.5" />
+                Merge
+              </button>
+              <button
+                type="button"
+                onClick={() => handleResolvePendingLibraryImport('overwrite')}
+                className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded bg-rose-600 hover:bg-rose-500 text-white transition-colors cursor-pointer"
+              >
+                <Replace className="w-3.5 h-3.5" />
+                Overwrite
+              </button>
+            </div>
+          </div>
+        )}
 
         {confirmClearOpen && savedFlames.length > 0 && (
           <div className="px-5 py-3.5 bg-rose-950/35 border-b border-rose-800/60 space-y-2.5 shrink-0">
