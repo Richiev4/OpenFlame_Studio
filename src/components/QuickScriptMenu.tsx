@@ -9,6 +9,7 @@ import {
   Search,
   Star,
   X,
+  Zap,
 } from 'lucide-react';
 import { BUILT_IN_SCRIPTS, type FlameScript } from '../engine/flameScripts';
 import type { SavedScript } from '../types/flame';
@@ -45,6 +46,7 @@ interface QuickScriptMenuProps {
   open: boolean;
   savedScripts: readonly SavedScript[];
   favoriteScriptKeys: readonly string[];
+  gpuScriptKeys: readonly string[];
   recentScriptKeys: readonly string[];
   triggerClassName: string;
   onToggleOpen: () => void;
@@ -55,12 +57,14 @@ interface QuickScriptMenuProps {
   onRunSaved: (saved: SavedScript) => { ok: boolean; error?: string };
   onPreviewSaved: (saved: SavedScript) => void;
   onToggleFavorite: (scriptKey: string) => void;
+  onToggleGpu: (scriptKey: string) => void;
   onOpenScriptBrowser: () => void;
   onOpenCustomEditor: () => void;
 }
 
 const FILTER_ALL = '__all__';
 const FILTER_FAVORITES = '__favorites__';
+const FILTER_GPU = '__gpu__';
 const FILTER_RECENT = '__recent__';
 const FILTER_BUILTIN = '__builtin__';
 const FILTER_SAVED = '__saved__';
@@ -75,6 +79,7 @@ export const QuickScriptMenu: React.FC<QuickScriptMenuProps> = ({
   open,
   savedScripts,
   favoriteScriptKeys,
+  gpuScriptKeys,
   recentScriptKeys,
   triggerClassName,
   onToggleOpen,
@@ -85,6 +90,7 @@ export const QuickScriptMenu: React.FC<QuickScriptMenuProps> = ({
   onRunSaved,
   onPreviewSaved,
   onToggleFavorite,
+  onToggleGpu,
   onOpenScriptBrowser,
   onOpenCustomEditor,
 }) => {
@@ -96,6 +102,7 @@ export const QuickScriptMenu: React.FC<QuickScriptMenuProps> = ({
   const listRef = useRef<HTMLDivElement | null>(null);
 
   const favoriteSet = useMemo(() => new Set(favoriteScriptKeys), [favoriteScriptKeys]);
+  const gpuSet = useMemo(() => new Set(gpuScriptKeys), [gpuScriptKeys]);
 
   const allEntries = useMemo<QuickScriptEntry[]>(() => {
     const builtIns: QuickScriptEntry[] = BUILT_IN_SCRIPTS.map((script) => ({
@@ -158,6 +165,14 @@ export const QuickScriptMenu: React.FC<QuickScriptMenuProps> = ({
     [entryByKey, favoriteScriptKeys]
   );
 
+  const gpuEntries = useMemo(
+    () =>
+      gpuScriptKeys
+        .map((key) => entryByKey.get(key))
+        .filter((entry): entry is QuickScriptEntry => Boolean(entry)),
+    [entryByKey, gpuScriptKeys]
+  );
+
   const recentEntries = useMemo(
     () =>
       recentScriptKeys
@@ -182,6 +197,10 @@ export const QuickScriptMenu: React.FC<QuickScriptMenuProps> = ({
       setActiveFilter(FILTER_ALL);
       return;
     }
+    if (activeFilter === FILTER_GPU && gpuEntries.length === 0) {
+      setActiveFilter(FILTER_ALL);
+      return;
+    }
     if (activeFilter === FILTER_RECENT && recentEntries.length === 0) {
       setActiveFilter(FILTER_ALL);
       return;
@@ -199,6 +218,7 @@ export const QuickScriptMenu: React.FC<QuickScriptMenuProps> = ({
   }, [
     activeFilter,
     folderCategories,
+    gpuEntries.length,
     pinnedEntries.length,
     recentEntries.length,
     uncategorizedSavedCount,
@@ -213,6 +233,8 @@ export const QuickScriptMenu: React.FC<QuickScriptMenuProps> = ({
       let pool = allEntries;
       if (activeFilter === FILTER_FAVORITES) {
         pool = pinnedEntries;
+      } else if (activeFilter === FILTER_GPU) {
+        pool = gpuEntries;
       } else if (activeFilter === FILTER_RECENT) {
         pool = recentEntries;
       } else if (activeFilter === FILTER_BUILTIN) {
@@ -233,6 +255,12 @@ export const QuickScriptMenu: React.FC<QuickScriptMenuProps> = ({
     if (activeFilter === FILTER_FAVORITES) {
       return pinnedEntries.length > 0
         ? [{ id: 'pinned', label: 'Pinned', items: pinnedEntries }]
+        : [];
+    }
+
+    if (activeFilter === FILTER_GPU) {
+      return gpuEntries.length > 0
+        ? [{ id: 'gpu', label: 'GPU-Friendly', items: gpuEntries }]
         : [];
     }
 
@@ -296,6 +324,7 @@ export const QuickScriptMenu: React.FC<QuickScriptMenuProps> = ({
     activeFilter,
     allEntries,
     folderCategories,
+    gpuEntries,
     pinnedEntries,
     query,
     recentEntries,
@@ -461,6 +490,17 @@ export const QuickScriptMenu: React.FC<QuickScriptMenuProps> = ({
                 </button>
               )}
 
+              {gpuEntries.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setActiveFilter(FILTER_GPU)}
+                  className={filterButtonClass(activeFilter === FILTER_GPU)}
+                >
+                  GPU{' '}
+                  <span className="font-mono tabular-nums opacity-70">{gpuEntries.length}</span>
+                </button>
+              )}
+
               {recentEntries.length > 0 && (
                 <button
                   type="button"
@@ -554,6 +594,7 @@ export const QuickScriptMenu: React.FC<QuickScriptMenuProps> = ({
                     const isHighlighted =
                       rowIndex === Math.min(highlightedIndex, flatRows.length - 1);
                     const isPinned = favoriteSet.has(entry.key);
+                    const isGpu = gpuSet.has(entry.key);
 
                     return (
                       <div
@@ -610,6 +651,32 @@ export const QuickScriptMenu: React.FC<QuickScriptMenuProps> = ({
                           >
                             <Star
                               className={`w-3.5 h-3.5 ${isPinned ? 'fill-current' : ''}`}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleGpu(entry.key);
+                            }}
+                            title={
+                              isGpu
+                                ? 'Marked as works well with GPU (click to remove)'
+                                : 'Mark as works well with GPU'
+                            }
+                            aria-label={
+                              isGpu
+                                ? `Unmark ${entry.name} as GPU-friendly`
+                                : `Mark ${entry.name} as GPU-friendly`
+                            }
+                            className={`p-1 rounded transition-colors cursor-pointer ${
+                              isGpu
+                                ? 'text-emerald-400 hover:text-emerald-300'
+                                : 'text-slate-500 hover:text-emerald-300 opacity-60 group-hover:opacity-100'
+                            }`}
+                          >
+                            <Zap
+                              className={`w-3.5 h-3.5 ${isGpu ? 'fill-current' : ''}`}
                             />
                           </button>
                           <button

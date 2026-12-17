@@ -12,6 +12,7 @@ import {
   Play,
   RefreshCw,
   RotateCw,
+  Star,
   X,
   Zap,
 } from 'lucide-react';
@@ -48,6 +49,10 @@ import {
   loadSavedRenderBackend,
   type EngineStatus,
 } from './engine/FlameEngineController';
+import {
+  useFlameHistory,
+  type FlameHistoryEntry,
+} from './hooks/useFlameHistory';
 import {
   cloneSolidShadingSettings,
   DEFAULT_DENOISE_STRENGTH,
@@ -86,10 +91,12 @@ import {
   exportFlameLibraryToJson,
   exportFlameToJson,
   loadFavoriteScriptKeys,
+  loadGpuScriptKeys,
   loadRecentScriptKeys,
   loadSavedFlames,
   loadSavedScripts,
   persistFavoriteScriptKeys,
+  persistGpuScriptKeys,
   persistRecentScriptKeys,
   persistSavedFlames,
   SAVED_SCRIPTS_UPDATED_EVENT,
@@ -305,6 +312,9 @@ export default function App() {
   const [savedScripts, setSavedScripts] = useState<SavedScript[]>(() => loadSavedScripts());
   const [favoriteScriptKeys, setFavoriteScriptKeys] = useState<string[]>(() =>
     loadFavoriteScriptKeys()
+  );
+  const [gpuScriptKeys, setGpuScriptKeys] = useState<string[]>(() =>
+    loadGpuScriptKeys()
   );
   const [recentScriptKeys, setRecentScriptKeys] = useState<string[]>(() =>
     loadRecentScriptKeys()
@@ -909,6 +919,109 @@ export default function App() {
     setTriangleEditMode('pre');
   }, []);
 
+  const currentFlameSignature = useMemo(
+    () => getCurrentFlameSignature(),
+    [getCurrentFlameSignature]
+  );
+
+  const handleRestoreHistoryEntry = useCallback((entry: FlameHistoryEntry) => {
+    const cloned = clonePreset(entry.flame);
+    const clonedPostProcess = clonePostProcessSettings(entry.flame.postProcess);
+    const clonedShading3D = cloneSolidShadingSettings(entry.flame.shading3D);
+    setActivePresetId(cloned.id);
+    setCustomFlameName(cloned.name);
+    setTransforms(cloned.transforms);
+    finalTransformsRef.current = cloned.finalTransforms;
+    setFinalTransforms(cloned.finalTransforms);
+    const preferredId = entry.selectedTransformId;
+    if (
+      preferredId &&
+      (cloned.transforms.some((t) => t.id === preferredId) ||
+        cloned.finalTransforms.some((t) => t.id === preferredId))
+    ) {
+      setSelectedTransformId(preferredId);
+    } else {
+      setSelectedTransformId(cloned.transforms[0]?.id ?? null);
+    }
+    setCamera(cloned.camera);
+    setToneMapping(cloned.toneMapping);
+    setGradientStops(cloned.gradientStops);
+    setColoringMode(cloned.coloringMode ?? 'ifs');
+    setColorScale(cloned.colorScale ?? 1.0);
+    setTransparentBackground(cloned.transparentBackground);
+    setPostProcess(clonedPostProcess);
+    setShading3D(clonedShading3D);
+  }, []);
+
+  const {
+    canUndo,
+    canRedo,
+    undoCount,
+    redoCount,
+    undo: handleUndo,
+    redo: handleRedo,
+  } = useFlameHistory({
+    currentFlame: currentActiveFlame,
+    selectedTransformId,
+    signature: currentFlameSignature,
+    onRestore: handleRestoreHistoryEntry,
+    maxHistory: 100,
+    debounceMs: 350,
+  });
+
+  useEffect(() => {
+    const onUndoRedoKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key !== 'z' && key !== 'y') return;
+
+      if (
+        exportModalOpen ||
+        savedModalOpen ||
+        importFlameModalOpen ||
+        batchModalOpen ||
+        scriptsModalOpen ||
+        pendingFlameSwitch !== null
+      ) {
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      const inputType =
+        tag === 'INPUT' ? ((target as HTMLInputElement).type || 'text').toLowerCase() : '';
+      const isTextEditing =
+        (tag === 'INPUT' &&
+          !['range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'color', 'file'].includes(
+            inputType
+          )) ||
+        tag === 'TEXTAREA' ||
+        Boolean(target?.isContentEditable);
+
+      if (isTextEditing) return;
+
+      if (key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+
+    window.addEventListener('keydown', onUndoRedoKeyDown);
+    return () => window.removeEventListener('keydown', onUndoRedoKeyDown);
+  }, [
+    batchModalOpen,
+    exportModalOpen,
+    handleRedo,
+    handleUndo,
+    importFlameModalOpen,
+    pendingFlameSwitch,
+    savedModalOpen,
+    scriptsModalOpen,
+  ]);
+
   const handleCaptureSnapshot = useCallback(() => {
     snapshotCounterRef.current += 1;
     const count = snapshotCounterRef.current;
@@ -1009,23 +1122,32 @@ export default function App() {
     };
   }, []);
 
-  const recordRecentScript = useCallback((scriptSource?: ExecutedScriptSource) => {
-    if (!scriptSource) return;
-    const key =
-      scriptSource.kind === 'builtin'
+  const getExecutedScriptKey = useCallback(
+    (scriptSource?: ExecutedScriptSource | null): string | null => {
+      if (!scriptSource) return null;
+      return scriptSource.kind === 'builtin'
         ? BUILT_IN_SCRIPTS.some((s) => s.id === scriptSource.script.id)
           ? getBuiltInScriptKey(scriptSource.script.id)
           : getSavedScriptKey(scriptSource.script.id)
         : scriptSource.savedId
           ? getSavedScriptKey(scriptSource.savedId)
           : null;
-    if (!key) return;
-    setRecentScriptKeys((prev) => {
-      const next = [key, ...prev.filter((item) => item !== key)].slice(0, 12);
-      persistRecentScriptKeys(next);
-      return next;
-    });
-  }, []);
+    },
+    []
+  );
+
+  const recordRecentScript = useCallback(
+    (scriptSource?: ExecutedScriptSource) => {
+      const key = getExecutedScriptKey(scriptSource);
+      if (!key) return;
+      setRecentScriptKeys((prev) => {
+        const next = [key, ...prev.filter((item) => item !== key)].slice(0, 12);
+        persistRecentScriptKeys(next);
+        return next;
+      });
+    },
+    [getExecutedScriptKey]
+  );
 
   const handleToggleFavoriteScript = useCallback((scriptKey: string) => {
     setFavoriteScriptKeys((prev) => {
@@ -1037,6 +1159,28 @@ export default function App() {
       return next;
     });
   }, []);
+
+  const handleToggleGpuScript = useCallback((scriptKey: string) => {
+    setGpuScriptKeys((prev) => {
+      const exists = prev.includes(scriptKey);
+      const next = exists
+        ? prev.filter((item) => item !== scriptKey)
+        : [scriptKey, ...prev].slice(0, 500);
+      persistGpuScriptKeys(next);
+      return next;
+    });
+  }, []);
+
+  const lastExecutedScriptKey = useMemo(
+    () => getExecutedScriptKey(lastExecutedScript),
+    [getExecutedScriptKey, lastExecutedScript]
+  );
+  const isLastScriptFavorite = Boolean(
+    lastExecutedScriptKey && favoriteScriptKeys.includes(lastExecutedScriptKey)
+  );
+  const isLastScriptGpu = Boolean(
+    lastExecutedScriptKey && gpuScriptKeys.includes(lastExecutedScriptKey)
+  );
 
   const handleApplyScriptResult = useCallback(
     (
@@ -2119,12 +2263,14 @@ export default function App() {
         onQuickScriptsOpenChange={setQuickScriptsOpen}
         savedScripts={savedScripts}
         favoriteScriptKeys={favoriteScriptKeys}
+        gpuScriptKeys={gpuScriptKeys}
         recentScriptKeys={recentScriptKeys}
         onRunBuiltInScript={handleRunQuickBuiltInScript}
         onPreviewBuiltInScript={handlePreviewScriptVariations}
         onRunSavedScript={handleRunQuickSavedScript}
         onPreviewSavedScript={handlePreviewQuickSavedScript}
         onToggleFavoriteScript={handleToggleFavoriteScript}
+        onToggleGpuScript={handleToggleGpuScript}
         canRevertScript={preScriptSnapshot !== null}
         lastAppliedScriptName={lastAppliedScriptName}
         onRevertScript={handleRevertScript}
@@ -2140,6 +2286,12 @@ export default function App() {
           setStorageError(null);
           setSavedModalOpen(true);
         }}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        undoCount={undoCount}
+        redoCount={redoCount}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
         snapshotCount={snapshots.length}
         onCaptureSnapshot={handleCaptureSnapshot}
         onOpenSnapshotHistoryModal={() => setSnapshotModalOpen(true)}
@@ -2438,20 +2590,89 @@ export default function App() {
               )}
               {lastExecutedScript && (
                 <>
-                  <button
-                    type="button"
-                    onClick={handleRerunLastScript}
-                    title={`Re-run "${lastExecutedScript.kind === 'builtin' ? lastExecutedScript.script.name : lastExecutedScript.name}" on active flame`}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md bg-[#0e1117]/90 hover:bg-[#1a202d] backdrop-blur-sm border border-[#252c3b] hover:border-amber-500/50 text-slate-200 hover:text-amber-300 shadow-sm transition-colors cursor-pointer max-w-[240px]"
-                  >
-                    <RotateCw className="w-3 h-3 text-amber-400 shrink-0" />
-                    <span className="truncate">
-                      Re-run{' '}
-                      {lastExecutedScript.kind === 'builtin'
-                        ? lastExecutedScript.script.name
-                        : lastExecutedScript.name}
-                    </span>
-                  </button>
+                  <div className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={handleRerunLastScript}
+                      title={`Re-run "${lastExecutedScript.kind === 'builtin' ? lastExecutedScript.script.name : lastExecutedScript.name}" on active flame`}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md bg-[#0e1117]/90 hover:bg-[#1a202d] backdrop-blur-sm border border-[#252c3b] hover:border-amber-500/50 text-slate-200 hover:text-amber-300 shadow-sm transition-colors cursor-pointer max-w-[240px]"
+                    >
+                      <RotateCw className="w-3 h-3 text-amber-400 shrink-0" />
+                      <span className="truncate">
+                        Re-run{' '}
+                        {lastExecutedScript.kind === 'builtin'
+                          ? lastExecutedScript.script.name
+                          : lastExecutedScript.name}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!lastExecutedScriptKey}
+                      aria-pressed={isLastScriptFavorite}
+                      aria-label={
+                        isLastScriptFavorite
+                          ? 'Remove script from favorites'
+                          : 'Favorite this script'
+                      }
+                      onClick={() => {
+                        if (lastExecutedScriptKey) {
+                          handleToggleFavoriteScript(lastExecutedScriptKey);
+                        }
+                      }}
+                      title={
+                        !lastExecutedScriptKey
+                          ? 'Save this script first to favorite it'
+                          : isLastScriptFavorite
+                            ? 'Favorited (click to remove)'
+                            : 'Favorite this script'
+                      }
+                      className={`inline-flex items-center justify-center p-1.5 rounded-md backdrop-blur-sm border shadow-sm transition-colors ${
+                        !lastExecutedScriptKey
+                          ? 'bg-[#0e1117]/60 border-[#252c3b]/70 text-slate-600 opacity-50 cursor-not-allowed'
+                          : isLastScriptFavorite
+                            ? 'bg-[#171d29]/95 hover:bg-[#1f2737] border-amber-500/60 text-amber-400 cursor-pointer'
+                            : 'bg-[#0e1117]/90 hover:bg-[#1a202d] border-[#252c3b] hover:border-amber-500/50 text-slate-400 hover:text-amber-300 cursor-pointer'
+                      }`}
+                    >
+                      <Star
+                        className={`w-3.5 h-3.5 shrink-0 ${isLastScriptFavorite ? 'fill-current' : ''}`}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!lastExecutedScriptKey}
+                      aria-pressed={isLastScriptGpu}
+                      aria-label={
+                        isLastScriptGpu
+                          ? 'Unmark script as GPU-friendly'
+                          : 'Mark script as working well with GPU'
+                      }
+                      onClick={() => {
+                        if (lastExecutedScriptKey) {
+                          handleToggleGpuScript(lastExecutedScriptKey);
+                        }
+                      }}
+                      title={
+                        !lastExecutedScriptKey
+                          ? 'Save this script first to tag it as GPU-friendly'
+                          : isLastScriptGpu
+                            ? 'Marked as works well with GPU (click to remove)'
+                            : 'Mark as works well with GPU'
+                      }
+                      className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md backdrop-blur-sm border shadow-sm transition-colors whitespace-nowrap ${
+                        !lastExecutedScriptKey
+                          ? 'bg-[#0e1117]/60 border-[#252c3b]/70 text-slate-600 opacity-50 cursor-not-allowed'
+                          : isLastScriptGpu
+                            ? 'bg-emerald-950/90 hover:bg-emerald-900/80 border-emerald-500/60 text-emerald-300 cursor-pointer'
+                            : 'bg-[#0e1117]/90 hover:bg-[#1a202d] border-[#252c3b] hover:border-emerald-500/50 text-slate-400 hover:text-emerald-300 cursor-pointer'
+                      }`}
+                    >
+                      <Zap
+                        className={`w-3 h-3 shrink-0 ${isLastScriptGpu ? 'fill-current' : ''}`}
+                      />
+                      GPU
+                    </button>
+                  </div>
                   {scriptRerunError && (
                     <div
                       role="alert"

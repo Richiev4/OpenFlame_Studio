@@ -36,6 +36,7 @@ const SAVED_GRADIENT_NOTES_STORAGE_KEY = 'pyroflame.savedGradientNotes.v1';
 const SAVED_SCRIPTS_STORAGE_KEY = 'pyroflame.savedScripts.v1';
 const SAVED_SCRIPT_NOTES_STORAGE_KEY = 'pyroflame.savedScriptNotes.v1';
 const FAVORITE_SCRIPTS_STORAGE_KEY = 'pyroflame.favoriteScripts.v1';
+const GPU_SCRIPTS_STORAGE_KEY = 'pyroflame.gpuScripts.v1';
 const RECENT_SCRIPTS_STORAGE_KEY = 'pyroflame.recentScripts.v1';
 const VALID_VARIATION_IDS: readonly VariationId[] = VARIATION_DEFINITIONS.map((v) => v.id);
 
@@ -791,6 +792,14 @@ export function loadFavoriteScriptKeys(): string[] {
 
 export function persistFavoriteScriptKeys(keys: readonly string[]): void {
   persistStringKeyList(FAVORITE_SCRIPTS_STORAGE_KEY, keys);
+}
+
+export function loadGpuScriptKeys(): string[] {
+  return loadStringKeyList(GPU_SCRIPTS_STORAGE_KEY, 500);
+}
+
+export function persistGpuScriptKeys(keys: readonly string[]): void {
+  persistStringKeyList(GPU_SCRIPTS_STORAGE_KEY, keys);
 }
 
 export function loadRecentScriptKeys(): string[] {

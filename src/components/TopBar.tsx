@@ -15,6 +15,7 @@ import {
   History,
   Info,
   LayoutGrid,
+  Redo2,
   RotateCcw,
   RotateCw,
   Save,
@@ -57,12 +58,14 @@ interface TopBarProps {
   onQuickScriptsOpenChange: (open: boolean) => void;
   savedScripts: readonly SavedScript[];
   favoriteScriptKeys: readonly string[];
+  gpuScriptKeys: readonly string[];
   recentScriptKeys: readonly string[];
   onRunBuiltInScript: (script: FlameScript) => void;
   onPreviewBuiltInScript: (script: FlameScript) => void;
   onRunSavedScript: (saved: SavedScript) => { ok: boolean; error?: string };
   onPreviewSavedScript: (saved: SavedScript) => void;
   onToggleFavoriteScript: (scriptKey: string) => void;
+  onToggleGpuScript: (scriptKey: string) => void;
   canRevertScript: boolean;
   lastAppliedScriptName: string | null;
   onRevertScript: () => void;
@@ -73,6 +76,12 @@ interface TopBarProps {
   onCycleCompositionOrientation: () => void;
   onResetCamera: () => void;
   onOpenSavedModal: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  undoCount: number;
+  redoCount: number;
+  onUndo: () => void;
+  onRedo: () => void;
   snapshotCount: number;
   onCaptureSnapshot: () => void;
   onOpenSnapshotHistoryModal: () => void;
@@ -106,12 +115,14 @@ export const TopBar: React.FC<TopBarProps> = ({
   onQuickScriptsOpenChange,
   savedScripts,
   favoriteScriptKeys,
+  gpuScriptKeys,
   recentScriptKeys,
   onRunBuiltInScript,
   onPreviewBuiltInScript,
   onRunSavedScript,
   onPreviewSavedScript,
   onToggleFavoriteScript,
+  onToggleGpuScript,
   canRevertScript,
   lastAppliedScriptName,
   onRevertScript,
@@ -122,6 +133,12 @@ export const TopBar: React.FC<TopBarProps> = ({
   onCycleCompositionOrientation,
   onResetCamera,
   onOpenSavedModal,
+  canUndo,
+  canRedo,
+  undoCount,
+  redoCount,
+  onUndo,
+  onRedo,
   snapshotCount,
   onCaptureSnapshot,
   onOpenSnapshotHistoryModal,
@@ -411,6 +428,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             open={quickScriptsOpen}
             savedScripts={savedScripts}
             favoriteScriptKeys={favoriteScriptKeys}
+            gpuScriptKeys={gpuScriptKeys}
             recentScriptKeys={recentScriptKeys}
             triggerClassName={quickScriptsTriggerClass}
             onToggleOpen={() => {
@@ -429,6 +447,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             onRunSaved={onRunSavedScript}
             onPreviewSaved={onPreviewSavedScript}
             onToggleFavorite={onToggleFavoriteScript}
+            onToggleGpu={onToggleGpuScript}
             onOpenScriptBrowser={onOpenScriptsModal}
             onOpenCustomEditor={onOpenScriptsEditor}
           />
@@ -735,6 +754,45 @@ export const TopBar: React.FC<TopBarProps> = ({
             Undo Script
           </button>
         )}
+
+        <div
+          className="flex items-center bg-[#141821] border border-[#262d3d] rounded overflow-hidden shrink-0"
+          role="group"
+          aria-label="Undo and Redo"
+        >
+          <button
+            type="button"
+            onClick={onUndo}
+            disabled={!canUndo}
+            title={canUndo ? `Undo (Ctrl+Z) · ${undoCount} available` : 'Nothing to undo (Ctrl+Z)'}
+            aria-label={`Undo (${undoCount} available)`}
+            className={`h-7 px-2 inline-flex items-center justify-center transition-colors border-r border-[#262d3d] ${
+              canUndo
+                ? 'text-slate-200 hover:bg-[#1d2331] hover:text-amber-300 cursor-pointer'
+                : 'text-slate-600 cursor-not-allowed'
+            }`}
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onRedo}
+            disabled={!canRedo}
+            title={
+              canRedo
+                ? `Redo (Ctrl+Y / Ctrl+Shift+Z) · ${redoCount} available`
+                : 'Nothing to redo (Ctrl+Y)'
+            }
+            aria-label={`Redo (${redoCount} available)`}
+            className={`h-7 px-2 inline-flex items-center justify-center transition-colors ${
+              canRedo
+                ? 'text-slate-200 hover:bg-[#1d2331] hover:text-amber-300 cursor-pointer'
+                : 'text-slate-600 cursor-not-allowed'
+            }`}
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
 
         <button
           type="button"
