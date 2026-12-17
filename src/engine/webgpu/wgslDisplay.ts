@@ -116,7 +116,7 @@ struct ToneUniforms {
   invGamma: f32,
   brightness: f32,
   vibrancy: f32,
-  normFactor: f32,
+  densityScale: f32,
   normalGain: f32,
   ambient: f32,
   diffuse: f32,
@@ -133,6 +133,10 @@ struct ToneUniforms {
   aoRadius: i32,
   zEmptyThreshOrdered: u32,
   forceOpaqueBlack: u32,
+  useDirectRgb: u32,
+  statsOffset: u32,
+  fallbackPlotted: f32,
+  pad0: u32,
 };
 
 @group(0) @binding(0) var<uniform> u: ToneUniforms;
@@ -146,6 +150,11 @@ struct ToneUniforms {
 fn orderedU32ToFloat(v: u32) -> f32 {
   let mask = select(0x80000000u, 0xFFFFFFFFu, (v & 0x80000000u) == 0u);
   return bitcast<f32>(v ^ mask);
+}
+
+fn safePowNonNeg(v: f32, e: f32) -> f32 {
+  if (v <= 0.0) { return 0.0; }
+  return pow(v, e);
 }
 
 fn packRgba8(r: f32, g: f32, b: f32, a: f32) -> u32 {
@@ -197,11 +206,18 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  let countU = histBuf[idx * 2u + 1u];
+  let directRgb = u.useDirectRgb != 0u;
+  let countU = select(histBuf[idx * 2u + 1u], histBuf[idx * 4u + 3u], directRgb);
   if (countU == 0u) {
     outPixels[idx] = select(packRgba8(BG_R, BG_G, BG_B, 255.0), 0u, transp);
     return;
   }
+
+  let gpuPlotted = f32(histBuf[u.statsOffset]);
+  let effPlotted = select(u.fallbackPlotted, gpuPlotted, gpuPlotted > 0.0);
+  let pixelTotal = max(1.0, f32(u.width) * f32(u.height));
+  let avgSamplesPerPixel = max(0.18, (effPlotted / pixelTotal) * u.densityScale);
+  let normFactor = 1.0 / avgSamplesPerPixel;
 
   let count = f32(countU);
   let oneMinusVib = 1.0 - u.vibrancy;
@@ -225,16 +241,38 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let z0 = orderedU32ToFloat(zOrd0);
 
     let frontPacked = frontBuf[idx];
-    var avgColor: f32;
-    if (frontPacked != 0u) {
-      avgColor = f32(frontPacked & 0xFFFu) / 4095.0;
+    var avgRgb: vec3<f32>;
+    if (directRgb) {
+      if (frontPacked != 0u) {
+        let r5 = f32((frontPacked >> 10u) & 31u) / 31.0;
+        let g5 = f32((frontPacked >> 5u) & 31u) / 31.0;
+        let b5 = f32(frontPacked & 31u) / 31.0;
+        avgRgb = vec3<f32>(r5, g5, b5);
+      } else {
+        let hBase = idx * 4u;
+        let invScaleCount = INV_COLOR_SCALE / count;
+        avgRgb = clamp(
+          vec3<f32>(
+            f32(histBuf[hBase]) * invScaleCount,
+            f32(histBuf[hBase + 1u]) * invScaleCount,
+            f32(histBuf[hBase + 2u]) * invScaleCount
+          ),
+          vec3<f32>(0.0),
+          vec3<f32>(1.0)
+        );
+      }
     } else {
-      avgColor = clamp((f32(histBuf[idx * 2u]) * INV_COLOR_SCALE) / count, 0.0, 1.0);
+      var avgColor: f32;
+      if (frontPacked != 0u) {
+        avgColor = f32(frontPacked & 0xFFFu) / 4095.0;
+      } else {
+        avgColor = clamp((f32(histBuf[idx * 2u]) * INV_COLOR_SCALE) / count, 0.0, 1.0);
+      }
+      avgRgb = sampleGradient(avgColor);
     }
-    let avgRgb = sampleGradient(avgColor);
-    let baseR = u.vibrancy * avgRgb.r + oneMinusVib * pow(max(avgRgb.r, 0.0), u.invGamma);
-    let baseG = u.vibrancy * avgRgb.g + oneMinusVib * pow(max(avgRgb.g, 0.0), u.invGamma);
-    let baseB = u.vibrancy * avgRgb.b + oneMinusVib * pow(max(avgRgb.b, 0.0), u.invGamma);
+    let baseR = u.vibrancy * avgRgb.r + oneMinusVib * safePowNonNeg(avgRgb.r, u.invGamma);
+    let baseG = u.vibrancy * avgRgb.g + oneMinusVib * safePowNonNeg(avgRgb.g, u.invGamma);
+    let baseB = u.vibrancy * avgRgb.b + oneMinusVib * safePowNonNeg(avgRgb.b, u.invGamma);
 
     var sumDx: f32 = 0.0;
     var sumDy: f32 = 0.0;
@@ -284,8 +322,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var ao: f32 = 1.0;
     if (u.aoStrength > 0.0) {
       let aoMaxDelta = zSpan * 0.35;
-      let aoDirsX = array<i32, 8>(-1, 1, 0, 0, -1, 1, -1, 1);
-      let aoDirsY = array<i32, 8>(0, 0, -1, 1, -1, -1, 1, 1);
+      var aoDirsX = array<i32, 8>(-1, 1, 0, 0, -1, 1, -1, 1);
+      var aoDirsY = array<i32, 8>(0, 0, -1, 1, -1, -1, 1, 1);
       var occ: f32 = 0.0;
       var samples: f32 = 0.0;
       for (var d = 0u; d < 8u; d = d + 1u) {
@@ -310,8 +348,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let ndotl = max(0.0, nrmX * u.lx + nrmY * u.ly + nrmZ * u.lz);
     let ndoth = max(0.0, nrmX * u.hx + nrmY * u.hy + nrmZ * u.hz);
-    let spec = select(0.0, pow(ndoth, u.shininess) * u.specular, u.specular > 0.0);
-    let rim = pow(max(0.0, 1.0 - nrmZ), 2.5) * 0.22;
+    let spec = select(0.0, safePowNonNeg(ndoth, u.shininess) * u.specular, u.specular > 0.0);
+    let rim = safePowNonNeg(1.0 - nrmZ, 2.5) * 0.22;
 
     let diffTerm = u.ambient * ao + u.diffuse * ndotl * (0.45 + 0.55 * ao);
     let specTerm = spec * (0.35 + 0.65 * ao);
@@ -327,10 +365,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       bLit = mix(bLit, BG_B * INV_255, fogT);
     }
 
-    let normAlpha = count * u.normFactor;
+    let normAlpha = count * normFactor;
     let logDensity = log(1.0 + normAlpha * u.brightness * 1.65) * INV_LN10 * 0.38;
     let alpha = min(1.0, logDensity);
-    let alphaGamma = pow(max(alpha, 0.0), u.invGamma);
+    let alphaGamma = safePowNonNeg(alpha, u.invGamma);
 
     if (transp) {
       outPixels[idx] = packRgba8(
@@ -354,23 +392,38 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // Standard Flame Log-Density Mode
-  let normAlpha = count * u.normFactor;
+  let normAlpha = count * normFactor;
   let logDensity = log(1.0 + normAlpha * u.brightness) * INV_LN10 * 0.34;
   let alpha = min(1.0, logDensity);
-  let alphaGamma = pow(max(alpha, 0.0), u.invGamma);
+  let alphaGamma = safePowNonNeg(alpha, u.invGamma);
 
-  let avgColor = clamp((f32(histBuf[idx * 2u]) * INV_COLOR_SCALE) / count, 0.0, 1.0);
-  let avgRgb = sampleGradient(avgColor);
+  var avgRgb: vec3<f32>;
+  if (directRgb) {
+    let hBase = idx * 4u;
+    let invScaleCount = INV_COLOR_SCALE / count;
+    avgRgb = clamp(
+      vec3<f32>(
+        f32(histBuf[hBase]) * invScaleCount,
+        f32(histBuf[hBase + 1u]) * invScaleCount,
+        f32(histBuf[hBase + 2u]) * invScaleCount
+      ),
+      vec3<f32>(0.0),
+      vec3<f32>(1.0)
+    );
+  } else {
+    let avgColor = clamp((f32(histBuf[idx * 2u]) * INV_COLOR_SCALE) / count, 0.0, 1.0);
+    avgRgb = sampleGradient(avgColor);
+  }
 
   if (transp) {
-    let rCol = u.vibrancy * avgRgb.r + oneMinusVib * pow(max(avgRgb.r, 0.0), u.invGamma);
-    let gCol = u.vibrancy * avgRgb.g + oneMinusVib * pow(max(avgRgb.g, 0.0), u.invGamma);
-    let bCol = u.vibrancy * avgRgb.b + oneMinusVib * pow(max(avgRgb.b, 0.0), u.invGamma);
+    let rCol = u.vibrancy * avgRgb.r + oneMinusVib * safePowNonNeg(avgRgb.r, u.invGamma);
+    let gCol = u.vibrancy * avgRgb.g + oneMinusVib * safePowNonNeg(avgRgb.g, u.invGamma);
+    let bCol = u.vibrancy * avgRgb.b + oneMinusVib * safePowNonNeg(avgRgb.b, u.invGamma);
     outPixels[idx] = packRgba8(rCol * 255.0, gCol * 255.0, bCol * 255.0, alphaGamma * 255.0);
   } else {
-    let rOut = u.vibrancy * (avgRgb.r * alphaGamma) + oneMinusVib * pow(min(1.0, avgRgb.r * alpha), u.invGamma);
-    let gOut = u.vibrancy * (avgRgb.g * alphaGamma) + oneMinusVib * pow(min(1.0, avgRgb.g * alpha), u.invGamma);
-    let bOut = u.vibrancy * (avgRgb.b * alphaGamma) + oneMinusVib * pow(min(1.0, avgRgb.b * alpha), u.invGamma);
+    let rOut = u.vibrancy * (avgRgb.r * alphaGamma) + oneMinusVib * safePowNonNeg(min(1.0, avgRgb.r * alpha), u.invGamma);
+    let gOut = u.vibrancy * (avgRgb.g * alphaGamma) + oneMinusVib * safePowNonNeg(min(1.0, avgRgb.g * alpha), u.invGamma);
+    let bOut = u.vibrancy * (avgRgb.b * alphaGamma) + oneMinusVib * safePowNonNeg(min(1.0, avgRgb.b * alpha), u.invGamma);
     outPixels[idx] = packRgba8(
       BG_R + rOut * (255.0 - BG_R),
       BG_G + gOut * (255.0 - BG_G),
@@ -398,21 +451,26 @@ struct DenoiseToneUniforms {
   invGamma: f32,
   brightness: f32,
   vibrancy: f32,
-  normFactor: f32,
+  densityScale: f32,
   bypassThreshold: f32,
   invTwoSigmaSpatial1Sq: f32,
   invTwoSigmaSpatial2Sq: f32,
   invTwoSigmaColorSq: f32,
   strength: f32,
-  pad0: f32,
-  pad1: f32,
-  pad2: f32,
+  useDirectRgb: u32,
+  statsOffset: u32,
+  fallbackPlotted: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: DenoiseToneUniforms;
 @group(0) @binding(1) var<storage, read> histBuf: array<u32>;
 @group(0) @binding(2) var<storage, read> gradientLUT: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> outPixels: array<u32>;
+
+fn safePowNonNeg(v: f32, e: f32) -> f32 {
+  if (v <= 0.0) { return 0.0; }
+  return pow(v, e);
+}
 
 fn packRgba8(r: f32, g: f32, b: f32, a: f32) -> u32 {
   let rb = u32(clamp(round(r), 0.0, 255.0));
@@ -447,103 +505,202 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let idx = y * u.width + x;
   let transp = u.transparent != 0u;
+  let directRgb = u.useDirectRgb != 0u;
   let bgPixel = select(packRgba8(BG_R, BG_G, BG_B, 255.0), 0u, transp);
 
-  let centerHits = f32(histBuf[idx * 2u + 1u]);
+  let centerHits = f32(select(histBuf[idx * 2u + 1u], histBuf[idx * 4u + 3u], directRgb));
   if (centerHits <= 0.0) {
     outPixels[idx] = bgPixel;
     return;
   }
 
+  let gpuPlotted = f32(histBuf[u.statsOffset]);
+  let effPlotted = select(u.fallbackPlotted, gpuPlotted, gpuPlotted > 0.0);
+  let pixelTotal = max(1.0, f32(u.width) * f32(u.height));
+  let avgSamplesPerPixel = max(0.18, (effPlotted / pixelTotal) * u.densityScale);
+  let normFactor = 1.0 / avgSamplesPerPixel;
+
   var finalHits: f32 = centerHits;
-  var finalAvgColor: f32 = clamp((f32(histBuf[idx * 2u]) * INV_COLOR_SCALE) / centerHits, 0.0, 1.0);
+  var avgRgb: vec3<f32>;
 
-  if (u.strength > 0.0 && centerHits < u.bypassThreshold) {
-    let radius: i32 = select(1, u.maxRadius, centerHits <= 1.5);
-    let invTwoSigmaSpatialSq = select(u.invTwoSigmaSpatial1Sq, u.invTwoSigmaSpatial2Sq, radius >= 2);
-    let centerColor = (f32(histBuf[idx * 2u]) * INV_COLOR_SCALE) / centerHits;
-    let coreJumpLimit = (centerHits + 1.0) * CORE_JUMP_RATIO;
+  if (directRgb) {
+    let cBase = idx * 4u;
+    let invC = INV_COLOR_SCALE / centerHits;
+    let centerRgb = clamp(
+      vec3<f32>(
+        f32(histBuf[cBase]) * invC,
+        f32(histBuf[cBase + 1u]) * invC,
+        f32(histBuf[cBase + 2u]) * invC
+      ),
+      vec3<f32>(0.0),
+      vec3<f32>(1.0)
+    );
+    avgRgb = centerRgb;
 
-    let ix = i32(x);
-    let iy = i32(y);
-    let minY = max(0, iy - radius);
-    let maxY = min(i32(u.height) - 1, iy + radius);
-    let minX = max(0, ix - radius);
-    let maxX = min(i32(u.width) - 1, ix + radius);
+    if (u.strength > 0.0 && centerHits < u.bypassThreshold) {
+      let radius: i32 = select(1, u.maxRadius, centerHits <= 1.5);
+      let invTwoSigmaSpatialSq = select(u.invTwoSigmaSpatial1Sq, u.invTwoSigmaSpatial2Sq, radius >= 2);
+      let coreJumpLimit = (centerHits + 1.0) * CORE_JUMP_RATIO;
 
-    var sumSpatialWeight: f32 = 0.0;
-    var sumDensity: f32 = 0.0;
-    var sumColorWeight: f32 = 0.0;
-    var sumColor: f32 = 0.0;
-    var neighborHitCount: u32 = 0u;
+      let ix = i32(x);
+      let iy = i32(y);
+      let minY = max(0, iy - radius);
+      let maxY = min(i32(u.height) - 1, iy + radius);
+      let minX = max(0, ix - radius);
+      let maxX = min(i32(u.width) - 1, ix + radius);
 
-    for (var ny = minY; ny <= maxY; ny = ny + 1) {
-      let dy = f32(ny - iy);
-      let dySq = dy * dy;
-      let nRowOffset = u32(ny) * u.width;
+      var sumSpatialWeight: f32 = 0.0;
+      var sumDensity: f32 = 0.0;
+      var sumColorWeight: f32 = 0.0;
+      var sumRgb: vec3<f32> = vec3<f32>(0.0);
+      var neighborHitCount: u32 = 0u;
 
-      for (var nx = minX; nx <= maxX; nx = nx + 1) {
-        let dx = f32(nx - ix);
-        let spatialWeight = exp(-(dx * dx + dySq) * invTwoSigmaSpatialSq);
-        let nIdx = (nRowOffset + u32(nx)) * 2u;
-        let nHits = f32(histBuf[nIdx + 1u]);
+      for (var ny = minY; ny <= maxY; ny = ny + 1) {
+        let dy = f32(ny - iy);
+        let dySq = dy * dy;
+        let nRowOffset = u32(ny) * u.width;
 
-        if (nHits > 0.0) {
-          var densityWeight = spatialWeight;
-          if (nHits > coreJumpLimit) {
-            let logRatio = log2((nHits + 1.0) / (centerHits + 1.0));
-            densityWeight = densityWeight * fastExpNeg((logRatio - 2.5) * 0.85);
+        for (var nx = minX; nx <= maxX; nx = nx + 1) {
+          let dx = f32(nx - ix);
+          let spatialWeight = exp(-(dx * dx + dySq) * invTwoSigmaSpatialSq);
+          let nIdx = (nRowOffset + u32(nx)) * 4u;
+          let nHits = f32(histBuf[nIdx + 3u]);
+
+          if (nHits > 0.0) {
+            var densityWeight = spatialWeight;
+            if (nHits > coreJumpLimit) {
+              let logRatio = log2((nHits + 1.0) / (centerHits + 1.0));
+              densityWeight = densityWeight * fastExpNeg((logRatio - 2.5) * 0.85);
+            }
+            sumSpatialWeight = sumSpatialWeight + densityWeight;
+            sumDensity = sumDensity + nHits * densityWeight;
+
+            if (nx != ix || ny != iy) {
+              neighborHitCount = neighborHitCount + 1u;
+            }
+
+            let invN = INV_COLOR_SCALE / nHits;
+            let nRgb = vec3<f32>(
+              f32(histBuf[nIdx]) * invN,
+              f32(histBuf[nIdx + 1u]) * invN,
+              f32(histBuf[nIdx + 2u]) * invN
+            );
+            let dRgb = centerRgb - nRgb;
+            let rangeWeight = fastExpNeg(dot(dRgb, dRgb) * 0.5 * u.invTwoSigmaColorSq);
+            let colorWeight = spatialWeight * nHits * rangeWeight;
+
+            sumColorWeight = sumColorWeight + colorWeight;
+            sumRgb = sumRgb + nRgb * colorWeight;
+          } else {
+            sumSpatialWeight = sumSpatialWeight + spatialWeight;
           }
-          sumSpatialWeight = sumSpatialWeight + densityWeight;
-          sumDensity = sumDensity + nHits * densityWeight;
-
-          if (nx != ix || ny != iy) {
-            neighborHitCount = neighborHitCount + 1u;
-          }
-
-          let nColor = (f32(histBuf[nIdx]) * INV_COLOR_SCALE) / nHits;
-          let dColor = centerColor - nColor;
-          let rangeWeight = fastExpNeg(dColor * dColor * u.invTwoSigmaColorSq);
-          let colorWeight = spatialWeight * nHits * rangeWeight;
-
-          sumColorWeight = sumColorWeight + colorWeight;
-          sumColor = sumColor + nColor * colorWeight;
-        } else {
-          sumSpatialWeight = sumSpatialWeight + spatialWeight;
         }
+      }
+
+      if (centerHits < NOISE_FLOOR && neighborHitCount == 0u) {
+        outPixels[idx] = bgPixel;
+        return;
+      }
+
+      if (sumSpatialWeight > 0.0 && sumColorWeight > 0.0) {
+        finalHits = sumDensity / sumSpatialWeight;
+        avgRgb = clamp(sumRgb / sumColorWeight, vec3<f32>(0.0), vec3<f32>(1.0));
+      } else {
+        outPixels[idx] = bgPixel;
+        return;
+      }
+    }
+  } else {
+    var finalAvgColor: f32 = clamp((f32(histBuf[idx * 2u]) * INV_COLOR_SCALE) / centerHits, 0.0, 1.0);
+
+    if (u.strength > 0.0 && centerHits < u.bypassThreshold) {
+      let radius: i32 = select(1, u.maxRadius, centerHits <= 1.5);
+      let invTwoSigmaSpatialSq = select(u.invTwoSigmaSpatial1Sq, u.invTwoSigmaSpatial2Sq, radius >= 2);
+      let centerColor = (f32(histBuf[idx * 2u]) * INV_COLOR_SCALE) / centerHits;
+      let coreJumpLimit = (centerHits + 1.0) * CORE_JUMP_RATIO;
+
+      let ix = i32(x);
+      let iy = i32(y);
+      let minY = max(0, iy - radius);
+      let maxY = min(i32(u.height) - 1, iy + radius);
+      let minX = max(0, ix - radius);
+      let maxX = min(i32(u.width) - 1, ix + radius);
+
+      var sumSpatialWeight: f32 = 0.0;
+      var sumDensity: f32 = 0.0;
+      var sumColorWeight: f32 = 0.0;
+      var sumColor: f32 = 0.0;
+      var neighborHitCount: u32 = 0u;
+
+      for (var ny = minY; ny <= maxY; ny = ny + 1) {
+        let dy = f32(ny - iy);
+        let dySq = dy * dy;
+        let nRowOffset = u32(ny) * u.width;
+
+        for (var nx = minX; nx <= maxX; nx = nx + 1) {
+          let dx = f32(nx - ix);
+          let spatialWeight = exp(-(dx * dx + dySq) * invTwoSigmaSpatialSq);
+          let nIdx = (nRowOffset + u32(nx)) * 2u;
+          let nHits = f32(histBuf[nIdx + 1u]);
+
+          if (nHits > 0.0) {
+            var densityWeight = spatialWeight;
+            if (nHits > coreJumpLimit) {
+              let logRatio = log2((nHits + 1.0) / (centerHits + 1.0));
+              densityWeight = densityWeight * fastExpNeg((logRatio - 2.5) * 0.85);
+            }
+            sumSpatialWeight = sumSpatialWeight + densityWeight;
+            sumDensity = sumDensity + nHits * densityWeight;
+
+            if (nx != ix || ny != iy) {
+              neighborHitCount = neighborHitCount + 1u;
+            }
+
+            let nColor = (f32(histBuf[nIdx]) * INV_COLOR_SCALE) / nHits;
+            let dColor = centerColor - nColor;
+            let rangeWeight = fastExpNeg(dColor * dColor * u.invTwoSigmaColorSq);
+            let colorWeight = spatialWeight * nHits * rangeWeight;
+
+            sumColorWeight = sumColorWeight + colorWeight;
+            sumColor = sumColor + nColor * colorWeight;
+          } else {
+            sumSpatialWeight = sumSpatialWeight + spatialWeight;
+          }
+        }
+      }
+
+      if (centerHits < NOISE_FLOOR && neighborHitCount == 0u) {
+        outPixels[idx] = bgPixel;
+        return;
+      }
+
+      if (sumSpatialWeight > 0.0 && sumColorWeight > 0.0) {
+        finalHits = sumDensity / sumSpatialWeight;
+        finalAvgColor = clamp(sumColor / sumColorWeight, 0.0, 1.0);
+      } else {
+        outPixels[idx] = bgPixel;
+        return;
       }
     }
 
-    if (centerHits < NOISE_FLOOR && neighborHitCount == 0u) {
-      outPixels[idx] = bgPixel;
-      return;
-    }
-
-    if (sumSpatialWeight > 0.0 && sumColorWeight > 0.0) {
-      finalHits = sumDensity / sumSpatialWeight;
-      finalAvgColor = clamp(sumColor / sumColorWeight, 0.0, 1.0);
-    } else {
-      outPixels[idx] = bgPixel;
-      return;
-    }
+    avgRgb = sampleGradient(finalAvgColor);
   }
 
-  let normAlpha = finalHits * u.normFactor;
+  let normAlpha = finalHits * normFactor;
   let logDensity = log(1.0 + normAlpha * u.brightness) * INV_LN10 * 0.34;
   let alpha = min(1.0, logDensity);
-  let alphaGamma = pow(max(alpha, 0.0), u.invGamma);
-  let avgRgb = sampleGradient(finalAvgColor);
+  let alphaGamma = safePowNonNeg(alpha, u.invGamma);
   let oneMinusVib = 1.0 - u.vibrancy;
 
   if (transp) {
-    let rCol = u.vibrancy * avgRgb.r + oneMinusVib * pow(max(avgRgb.r, 0.0), u.invGamma);
-    let gCol = u.vibrancy * avgRgb.g + oneMinusVib * pow(max(avgRgb.g, 0.0), u.invGamma);
-    let bCol = u.vibrancy * avgRgb.b + oneMinusVib * pow(max(avgRgb.b, 0.0), u.invGamma);
+    let rCol = u.vibrancy * avgRgb.r + oneMinusVib * safePowNonNeg(avgRgb.r, u.invGamma);
+    let gCol = u.vibrancy * avgRgb.g + oneMinusVib * safePowNonNeg(avgRgb.g, u.invGamma);
+    let bCol = u.vibrancy * avgRgb.b + oneMinusVib * safePowNonNeg(avgRgb.b, u.invGamma);
     outPixels[idx] = packRgba8(rCol * 255.0, gCol * 255.0, bCol * 255.0, alphaGamma * 255.0);
   } else {
-    let rOut = u.vibrancy * (avgRgb.r * alphaGamma) + oneMinusVib * pow(min(1.0, avgRgb.r * alpha), u.invGamma);
-    let gOut = u.vibrancy * (avgRgb.g * alphaGamma) + oneMinusVib * pow(min(1.0, avgRgb.g * alpha), u.invGamma);
-    let bOut = u.vibrancy * (avgRgb.b * alphaGamma) + oneMinusVib * pow(min(1.0, avgRgb.b * alpha), u.invGamma);
+    let rOut = u.vibrancy * (avgRgb.r * alphaGamma) + oneMinusVib * safePowNonNeg(min(1.0, avgRgb.r * alpha), u.invGamma);
+    let gOut = u.vibrancy * (avgRgb.g * alphaGamma) + oneMinusVib * safePowNonNeg(min(1.0, avgRgb.g * alpha), u.invGamma);
+    let bOut = u.vibrancy * (avgRgb.b * alphaGamma) + oneMinusVib * safePowNonNeg(min(1.0, avgRgb.b * alpha), u.invGamma);
     outPixels[idx] = packRgba8(
       BG_R + rOut * (255.0 - BG_R),
       BG_G + gOut * (255.0 - BG_G),
@@ -641,7 +798,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let p1 = srcPixels[sy0 * u.width + sx1];
   let p2 = srcPixels[sy1 * u.width + sx0];
   let p3 = srcPixels[sy1 * u.width + sx1];
-  let samples = array<u32, 4>(p0, p1, p2, p3);
+  var samples = array<u32, 4>(p0, p1, p2, p3);
 
   var acc = vec3<f32>(0.0, 0.0, 0.0);
   for (var k = 0u; k < 4u; k = k + 1u) {

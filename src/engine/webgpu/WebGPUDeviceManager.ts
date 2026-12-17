@@ -26,6 +26,7 @@ class WebGPUDeviceManagerImpl {
   private context: SharedWebGPUContext | null = null;
   private capability: WebGPUCapability | null = null;
   private chaosPipelineCache = new Map<string, GPUComputePipelineLike>();
+  private failedChaosSignatures = new Map<string, string>();
   private namedComputePipelines = new Map<string, GPUComputePipelineLike>();
   private namedRenderPipelines = new Map<string, GPURenderPipelineLike>();
   private lostListeners = new Set<DeviceLostListener>();
@@ -173,6 +174,7 @@ class WebGPUDeviceManagerImpl {
         this.context = null;
         this.initPromise = null;
         this.chaosPipelineCache.clear();
+        this.failedChaosSignatures.clear();
         this.namedComputePipelines.clear();
         this.namedRenderPipelines.clear();
         this.capability = {
@@ -201,23 +203,40 @@ class WebGPUDeviceManagerImpl {
     }
   }
 
+  public getChaosPipelineError(key: string): string | null {
+    return this.failedChaosSignatures.get(key) ?? null;
+  }
+
   public getOrCreateChaosPipeline(
     key: string,
-    buildWGSL: () => string
-  ): GPUComputePipelineLike {
+    buildWGSL: () => string,
+    onValidationError?: (reason: string) => void
+  ): GPUComputePipelineLike | null {
     if (!this.context) {
       throw new Error('WebGPU device not initialized');
+    }
+    const previousError = this.failedChaosSignatures.get(key);
+    if (previousError) {
+      onValidationError?.(previousError);
+      return null;
     }
     const existing = this.chaosPipelineCache.get(key);
     if (existing) {
       return existing;
     }
+    const device = this.context.device;
     const code = buildWGSL();
-    const module = this.context.device.createShaderModule({
+    const hasErrorScope =
+      typeof device.pushErrorScope === 'function' &&
+      typeof device.popErrorScope === 'function';
+    if (hasErrorScope) {
+      device.pushErrorScope!('validation');
+    }
+    const module = device.createShaderModule({
       label: `OpenFlame Chaos [${key}]`,
       code,
     });
-    const pipeline = this.context.device.createComputePipeline({
+    const pipeline = device.createComputePipeline({
       label: `OpenFlame Chaos Pipeline [${key}]`,
       layout: 'auto',
       compute: {
@@ -233,6 +252,37 @@ class WebGPUDeviceManagerImpl {
       }
     }
     this.chaosPipelineCache.set(key, pipeline);
+
+    const reportFailure = (msg: string) => {
+      if (this.context?.device !== device) return;
+      if (this.failedChaosSignatures.has(key)) return;
+      const summary = msg.length > 120 ? `${msg.slice(0, 117)}...` : msg;
+      this.failedChaosSignatures.set(key, summary);
+      if (this.chaosPipelineCache.get(key) === pipeline) {
+        this.chaosPipelineCache.delete(key);
+      }
+      console.warn(`[OpenFlame WebGPU] Chaos shader validation failed [${key}]:`, msg);
+      onValidationError?.(summary);
+    };
+
+    if (hasErrorScope) {
+      void device.popErrorScope!().then((err) => {
+        if (err) {
+          reportFailure(err.message || 'WGSL validation error');
+        }
+      });
+    }
+    if (typeof module.getCompilationInfo === 'function') {
+      void module.getCompilationInfo().then((info) => {
+        const firstErr = info.messages.find((m) => m.type === 'error');
+        if (firstErr) {
+          reportFailure(
+            `WGSL error (L${firstErr.lineNum}:${firstErr.linePos}): ${firstErr.message}`
+          );
+        }
+      });
+    }
+
     return pipeline;
   }
 

@@ -123,6 +123,10 @@ export class WebGPUFlameRenderer {
   private packed: PackedGPUTransforms | null = null;
   private chaosPipeline: GPUComputePipelineLike | null = null;
   private chaosSignature = '';
+  private pipelineErrorReason: string | null = null;
+  private onPipelineError: ((reason: string) => void) | null = null;
+  private useDirectRgb = false;
+  private subflameCount = 0;
 
   private camera: Camera = { x: 0, y: 0, zoom: 0.7, rotation: 0 };
   private toneMapping: ToneMapping = { gamma: 2.2, brightness: 4.5, vibrancy: 0.75 };
@@ -135,6 +139,11 @@ export class WebGPUFlameRenderer {
 
   private totalSamples = 0;
   private plottedSamples = 0;
+  private confirmedPlottedSamples = 0;
+  private attemptedSamples = 0;
+  private survivalRate = 1.0;
+  private statsGeneration = 0;
+  private statsReadbackInFlight = false;
   private passes = 0;
   private _isPaused = false;
   private _targetSamples = DEFAULT_TARGET_SAMPLES;
@@ -172,6 +181,7 @@ export class WebGPUFlameRenderer {
   private presentUniformBuf: GPUBufferLike;
   private gradientLUTBuf: GPUBufferLike;
   private threadStateBuf: GPUBufferLike;
+  private statsReadbackBuf: GPUBufferLike;
 
   // Transform dynamic buffers
   private transformBuf: GPUBufferLike;
@@ -270,7 +280,7 @@ export class WebGPUFlameRenderer {
         GPU_BUFFER_USAGE.COPY_SRC,
     });
     this.toneUniformBuf = this.device.createBuffer({
-      size: 96,
+      size: 112,
       usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
     });
     this.denoiseUniformBuf = this.device.createBuffer({
@@ -301,6 +311,10 @@ export class WebGPUFlameRenderer {
       size: GPU_THREAD_COUNT * 32,
       usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
     });
+    this.statsReadbackBuf = this.device.createBuffer({
+      size: 16,
+      usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST,
+    });
 
     this.transformBuf = this.device.createBuffer({
       size: 128,
@@ -315,9 +329,9 @@ export class WebGPUFlameRenderer {
       usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
     });
 
-    // Allocate initial 1x1 pixel buffers
+    // Allocate initial 1x1 pixel buffers (+ 16 bytes for GPU stats counters)
     this.histBuf = this.device.createBuffer({
-      size: 8,
+      size: 8 + 16,
       usage:
         GPU_BUFFER_USAGE.STORAGE |
         GPU_BUFFER_USAGE.COPY_DST |
@@ -367,6 +381,7 @@ export class WebGPUFlameRenderer {
     if (this.disposed) return;
     this.disposed = true;
     this.onStateChange = null;
+    this.onPipelineError = null;
     try {
       this.gpuCtx?.unconfigure?.();
     } catch {
@@ -385,6 +400,7 @@ export class WebGPUFlameRenderer {
       this.presentUniformBuf,
       this.gradientLUTBuf,
       this.threadStateBuf,
+      this.statsReadbackBuf,
       this.transformBuf,
       this.varEntryBuf,
       this.paramBuf,
@@ -431,7 +447,6 @@ export class WebGPUFlameRenderer {
     const bloomPixels = bw * bh;
 
     if (pixelCount > this.allocatedPixels) {
-      this.histBuf.destroy();
       this.zBuf.destroy();
       this.frontBuf.destroy();
       this.basePixelBuf.destroy();
@@ -441,13 +456,6 @@ export class WebGPUFlameRenderer {
         this.denoisedPixelBuf = null;
       }
 
-      this.histBuf = this.device.createBuffer({
-        size: pixelCount * 8,
-        usage:
-          GPU_BUFFER_USAGE.STORAGE |
-          GPU_BUFFER_USAGE.COPY_DST |
-          GPU_BUFFER_USAGE.COPY_SRC,
-      });
       this.zBuf = this.device.createBuffer({
         size: pixelCount * 4,
         usage:
@@ -479,6 +487,8 @@ export class WebGPUFlameRenderer {
       this.denoisedPixelBuf = null;
     }
 
+    this.ensureHistogramBuffer(pixelCount, this.useDirectRgb);
+
     if (bloomPixels > this.allocatedBloomPixels) {
       this.bloomBufA.destroy();
       this.bloomBufB.destroy();
@@ -494,6 +504,41 @@ export class WebGPUFlameRenderer {
     }
 
     this.resetHistogram();
+  }
+
+  private getHistStatsOffsetWords(): number {
+    const strideWords = this.useDirectRgb ? 4 : 2;
+    return this.width * this.height * strideWords;
+  }
+
+  private getHistActiveBytes(): number {
+    return (this.getHistStatsOffsetWords() + 4) * 4;
+  }
+
+  private ensureHistogramBuffer(pixelCount: number, useDirectRgb: boolean): void {
+    const strideBytes = useDirectRgb ? 16 : 8;
+    const neededBytes = pixelCount * strideBytes + 16;
+    if (this.histBuf.size < neededBytes) {
+      this.histBuf.destroy();
+      this.histBuf = this.device.createBuffer({
+        size: neededBytes,
+        usage:
+          GPU_BUFFER_USAGE.STORAGE |
+          GPU_BUFFER_USAGE.COPY_DST |
+          GPU_BUFFER_USAGE.COPY_SRC,
+      });
+    }
+  }
+
+  private ensureThreadStateBuffer(subflameCount: number): void {
+    const neededBytes = GPU_THREAD_COUNT * (1 + subflameCount) * 32;
+    if (this.threadStateBuf.size < neededBytes) {
+      this.threadStateBuf.destroy();
+      this.threadStateBuf = this.device.createBuffer({
+        size: neededBytes,
+        usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
+      });
+    }
   }
 
   public setScaleReferenceSize(width: number | null, height: number | null): void {
@@ -516,10 +561,24 @@ export class WebGPUFlameRenderer {
     return Math.min(this.width, this.height);
   }
 
+  public setOnPipelineError(listener: ((reason: string) => void) | null): void {
+    this.onPipelineError = listener;
+  }
+
+  public getPipelineError(): string | null {
+    return this.pipelineErrorReason;
+  }
+
   private recompileTransforms(): void {
     if (this.disposed) return;
     const packed = packTransformsForGPU(this.rawTransforms, this.rawFinalTransforms);
     this.packed = packed;
+    this.useDirectRgb = packed.useDirectRgb;
+    this.subflameCount = packed.subflameCount;
+
+    this.ensureHistogramBuffer(this.width * this.height, this.useDirectRgb);
+    this.ensureThreadStateBuffer(this.subflameCount);
+    this.uploadAllGradientLUTs(packed.subflameGradientLUTs);
 
     if (this.transformBuf.size < packed.transformData.byteLength) {
       this.transformBuf.destroy();
@@ -548,29 +607,67 @@ export class WebGPUFlameRenderer {
     }
     this.device.queue.writeBuffer(this.paramBuf, 0, packed.paramData);
 
-    if (this.chaosSignature !== packed.signature || !this.chaosPipeline) {
-      this.chaosSignature = packed.signature;
+    const sig = packed.signature;
+    if (this.chaosSignature !== sig || !this.chaosPipeline) {
+      this.chaosSignature = sig;
+      this.pipelineErrorReason = null;
       this.chaosPipeline = webgpuDeviceManager.getOrCreateChaosPipeline(
-        packed.signature,
-        () => buildChaosComputeWGSL(packed.activeOpcodes)
+        sig,
+        () =>
+          buildChaosComputeWGSL(
+            packed.activeOpcodes,
+            packed.hasSubflame,
+            packed.useDirectRgb
+          ),
+        (errMsg) => {
+          if (this.disposed || this.chaosSignature !== sig) return;
+          this.pipelineErrorReason = errMsg;
+          this.chaosPipeline = null;
+          this.onPipelineError?.(errMsg);
+        }
       );
     }
   }
 
-  private uploadGradientLUT(): void {
+  private packSingleLut(lut: Uint8ClampedArray): Float32Array {
     const gpuLut = new Float32Array(256 * 4);
     const inv255 = 1 / 255;
     for (let i = 0; i < 256; i++) {
-      gpuLut[i * 4 + 0] = this.gradientLUT[i * 3 + 0] * inv255;
-      gpuLut[i * 4 + 1] = this.gradientLUT[i * 3 + 1] * inv255;
-      gpuLut[i * 4 + 2] = this.gradientLUT[i * 3 + 2] * inv255;
+      gpuLut[i * 4 + 0] = lut[i * 3 + 0] * inv255;
+      gpuLut[i * 4 + 1] = lut[i * 3 + 1] * inv255;
+      gpuLut[i * 4 + 2] = lut[i * 3 + 2] * inv255;
       gpuLut[i * 4 + 3] = 1.0;
     }
+    return gpuLut;
+  }
+
+  private uploadGradientLUT(): void {
+    const gpuLut = this.packSingleLut(this.gradientLUT);
     this.device.queue.writeBuffer(this.gradientLUTBuf, 0, gpuLut);
   }
 
+  private uploadAllGradientLUTs(subLuts: readonly Uint8ClampedArray[]): void {
+    const totalSlots = 1 + subLuts.length;
+    const neededBytes = totalSlots * 256 * 16;
+    if (this.gradientLUTBuf.size < neededBytes) {
+      this.gradientLUTBuf.destroy();
+      this.gradientLUTBuf = this.device.createBuffer({
+        size: neededBytes,
+        usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
+      });
+    }
+    this.uploadGradientLUT();
+    for (let s = 0; s < subLuts.length; s++) {
+      const packedSub = this.packSingleLut(subLuts[s]);
+      this.device.queue.writeBuffer(this.gradientLUTBuf, (1 + s) * 256 * 16, packedSub);
+    }
+  }
+
   private reseedThreadStates(): void {
-    const buf = new ArrayBuffer(GPU_THREAD_COUNT * 32);
+    const totalSlots = 1 + this.subflameCount;
+    const totalEntries = GPU_THREAD_COUNT * totalSlots;
+    this.ensureThreadStateBuffer(this.subflameCount);
+    const buf = new ArrayBuffer(totalEntries * 32);
     const f32 = new Float32Array(buf);
     const u32 = new Uint32Array(buf);
     let seed = (0x9e3779b9 ^ (this.dispatchCounter * 2654435761)) >>> 0;
@@ -590,6 +687,20 @@ export class WebGPUFlameRenderer {
       u32[base + 5] = 0;
       u32[base + 6] = 0;
       u32[base + 7] = 0;
+    }
+    for (let s = 0; s < this.subflameCount; s++) {
+      const slotBase = (1 + s) * GPU_THREAD_COUNT;
+      for (let i = 0; i < GPU_THREAD_COUNT; i++) {
+        const base = (slotBase + i) * 8;
+        f32[base + 0] = (nextRand() - 0.5) * 0.2;
+        f32[base + 1] = (nextRand() - 0.5) * 0.2;
+        f32[base + 2] = 0;
+        f32[base + 3] = nextRand();
+        u32[base + 4] = 0;
+        u32[base + 5] = 0xffffffff; // sentinel: warmup SubFlame on first evaluation
+        u32[base + 6] = 0;
+        u32[base + 7] = 0;
+      }
     }
     this.device.queue.writeBuffer(this.threadStateBuf, 0, buf);
   }
@@ -808,12 +919,14 @@ export class WebGPUFlameRenderer {
   public resetHistogram(): void {
     if (this.disposed) return;
     const pixelCount = this.width * this.height;
+    this.ensureHistogramBuffer(pixelCount, this.useDirectRgb);
+    const clearBytes = this.getHistActiveBytes();
 
     const clearParams = new Uint32Array([pixelCount, Z_EMPTY_ORDERED_U32, 1, 0]);
     this.device.queue.writeBuffer(this.clearUniformBuf, 0, clearParams);
 
     const enc = this.device.createCommandEncoder({ label: 'OpenFlame Reset' });
-    enc.clearBuffer(this.histBuf, 0, pixelCount * 8);
+    enc.clearBuffer(this.histBuf, 0, clearBytes);
     const pass = enc.beginComputePass();
     pass.setPipeline(this.clearPipeline);
     pass.setBindGroup(
@@ -831,8 +944,12 @@ export class WebGPUFlameRenderer {
     pass.end();
     this.device.queue.submit([enc.finish()]);
 
+    this.statsGeneration += 1;
     this.totalSamples = 0;
     this.plottedSamples = 0;
+    this.confirmedPlottedSamples = 0;
+    this.attemptedSamples = 0;
+    this.survivalRate = 1.0;
     this.passes = 0;
     this._isPaused = false;
     this.autoPausedByTarget = false;
@@ -840,6 +957,104 @@ export class WebGPUFlameRenderer {
     this.dispatchCounter += 1;
     this.reseedThreadStates();
     this.emitStateChange();
+  }
+
+  private scheduleStatsReadback(attemptedAtSubmit: number): void {
+    if (this.disposed || this.statsReadbackInFlight) return;
+    this.statsReadbackInFlight = true;
+    const gen = this.statsGeneration;
+    const statsByteOffset = this.getHistStatsOffsetWords() * 4;
+
+    const enc = this.device.createCommandEncoder({ label: 'OpenFlame Stats Readback' });
+    enc.copyBufferToBuffer(this.histBuf, statsByteOffset, this.statsReadbackBuf, 0, 16);
+    this.device.queue.submit([enc.finish()]);
+
+    void this.statsReadbackBuf
+      .mapAsync(GPU_MAP_MODE.READ)
+      .then(() => {
+        if (this.disposed) {
+          try {
+            this.statsReadbackBuf.unmap();
+          } catch {
+            // ignore
+          }
+          this.statsReadbackInFlight = false;
+          return;
+        }
+        const view = new Uint32Array(this.statsReadbackBuf.getMappedRange(0, 16));
+        const gpuPlotted = view[0];
+        this.statsReadbackBuf.unmap();
+        this.statsReadbackInFlight = false;
+
+        if (gen !== this.statsGeneration) return;
+
+        this.confirmedPlottedSamples = Math.max(this.confirmedPlottedSamples, gpuPlotted);
+        if (attemptedAtSubmit > 0) {
+          const measured = gpuPlotted / attemptedAtSubmit;
+          this.survivalRate = Math.max(0.002, Math.min(1.0, measured));
+        }
+
+        const inFlightAttempted = Math.max(0, this.attemptedSamples - attemptedAtSubmit);
+        const estimatedTotal = Math.round(
+          this.confirmedPlottedSamples + inFlightAttempted * this.survivalRate
+        );
+        this.plottedSamples = Math.max(this.confirmedPlottedSamples, estimatedTotal);
+        this.totalSamples =
+          this._targetSamples > 0
+            ? Math.min(this._targetSamples, this.plottedSamples)
+            : this.plottedSamples;
+
+        const hitTarget =
+          this._targetSamples > 0 &&
+          (this.confirmedPlottedSamples >= this._targetSamples ||
+            this.attemptedSamples >= this._targetSamples * 8);
+        if (hitTarget && !this._isPaused) {
+          this.totalSamples = this._targetSamples;
+          this._isPaused = true;
+          this.autoPausedByTarget = true;
+          if (
+            this._denoiseEnabled &&
+            !this._isDenoised &&
+            this.plottedSamples > 0 &&
+            this.solidShading.mode === 'flame'
+          ) {
+            this.runDenoiseGPU(this.gpuCtx !== null);
+          } else {
+            this.emitStateChange();
+          }
+        } else {
+          this.emitStateChange();
+        }
+      })
+      .catch(() => {
+        this.statsReadbackInFlight = false;
+      });
+  }
+
+  public async syncStatsFromGPU(): Promise<number> {
+    if (this.disposed) return this.plottedSamples;
+    const statsByteOffset = this.getHistStatsOffsetWords() * 4;
+    const staging = this.device.createBuffer({
+      size: 16,
+      usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST,
+    });
+    const enc = this.device.createCommandEncoder({ label: 'OpenFlame Sync Stats' });
+    enc.copyBufferToBuffer(this.histBuf, statsByteOffset, staging, 0, 16);
+    this.device.queue.submit([enc.finish()]);
+    await staging.mapAsync(GPU_MAP_MODE.READ);
+    const view = new Uint32Array(staging.getMappedRange(0, 16));
+    const gpuPlotted = view[0];
+    staging.unmap();
+    staging.destroy();
+
+    this.confirmedPlottedSamples = gpuPlotted;
+    if (this.attemptedSamples > 0) {
+      this.survivalRate = Math.max(0.002, Math.min(1.0, gpuPlotted / this.attemptedSamples));
+    }
+    this.plottedSamples = gpuPlotted;
+    this.totalSamples =
+      this._targetSamples > 0 ? Math.min(this._targetSamples, gpuPlotted) : gpuPlotted;
+    return gpuPlotted;
   }
 
   public accumulatePass(samplesPerPass = 1_048_576): boolean {
@@ -872,10 +1087,19 @@ export class WebGPUFlameRenderer {
     }
 
     const requested = Math.min(samplesPerPass, remaining);
+    // Boost step count on high-escape flames (up to 4x) so chaotic/scripted flames still converge rapidly
+    const escapeBoost =
+      this.passes > 0 && this.survivalRate < 0.5
+        ? Math.min(4, Math.max(1, Math.round(1 / Math.max(0.25, this.survivalRate))))
+        : 1;
     const isWarmupPass = this.passes === 0;
-    const effectivePlotSteps = Math.max(1, Math.ceil(requested / GPU_THREAD_COUNT));
+    const effectivePlotSteps = Math.max(
+      1,
+      Math.ceil((requested * escapeBoost) / GPU_THREAD_COUNT)
+    );
     const stepsPerThread = effectivePlotSteps + (isWarmupPass ? CHAOS_SKIP_ITERS : 0);
-    const plottedThisPass = effectivePlotSteps * GPU_THREAD_COUNT;
+    const attemptedThisPass = effectivePlotSteps * GPU_THREAD_COUNT;
+    const statsOffsetWords = this.getHistStatsOffsetWords();
 
     const camZ =
       typeof this.camera.camZ === 'number' && Number.isFinite(this.camera.camZ)
@@ -965,9 +1189,23 @@ export class WebGPUFlameRenderer {
     uU32[28] = camBankRad !== 0 ? 1 : 0;
     uU32[29] = this.solidShading.mode === 'solid' ? 1 : 0;
     uU32[30] = (this.dispatchCounter++ * 2654435761) >>> 0;
-    uU32[31] = 0;
+    uU32[31] = statsOffsetWords;
 
     this.device.queue.writeBuffer(this.chaosUniformBuf, 0, uBuf);
+
+    const bindEntries: Array<{ binding: number; resource: { buffer: GPUBufferLike } }> = [
+      { binding: 0, resource: { buffer: this.chaosUniformBuf } },
+      { binding: 1, resource: { buffer: this.transformBuf } },
+      { binding: 2, resource: { buffer: this.varEntryBuf } },
+      { binding: 3, resource: { buffer: this.paramBuf } },
+      { binding: 4, resource: { buffer: this.threadStateBuf } },
+      { binding: 5, resource: { buffer: this.histBuf } },
+      { binding: 6, resource: { buffer: this.zBuf } },
+      { binding: 7, resource: { buffer: this.frontBuf } },
+    ];
+    if (this.useDirectRgb) {
+      bindEntries.push({ binding: 8, resource: { buffer: this.gradientLUTBuf } });
+    }
 
     const enc = this.device.createCommandEncoder({ label: 'OpenFlame Chaos Pass' });
     const pass = enc.beginComputePass();
@@ -976,27 +1214,33 @@ export class WebGPUFlameRenderer {
       0,
       this.device.createBindGroup({
         layout: this.chaosPipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: this.chaosUniformBuf } },
-          { binding: 1, resource: { buffer: this.transformBuf } },
-          { binding: 2, resource: { buffer: this.varEntryBuf } },
-          { binding: 3, resource: { buffer: this.paramBuf } },
-          { binding: 4, resource: { buffer: this.threadStateBuf } },
-          { binding: 5, resource: { buffer: this.histBuf } },
-          { binding: 6, resource: { buffer: this.zBuf } },
-          { binding: 7, resource: { buffer: this.frontBuf } },
-        ],
+        entries: bindEntries,
       })
     );
     pass.dispatchWorkgroups(Math.ceil(GPU_THREAD_COUNT / CHAOS_WORKGROUP_SIZE));
     pass.end();
     this.device.queue.submit([enc.finish()]);
 
-    this.plottedSamples += plottedThisPass;
-    this.totalSamples += plottedThisPass;
+    this.attemptedSamples += attemptedThisPass;
+    const estimatedAdded = Math.round(attemptedThisPass * this.survivalRate);
+    this.plottedSamples = Math.max(
+      this.confirmedPlottedSamples,
+      this.plottedSamples + estimatedAdded
+    );
+    this.totalSamples = hasTarget
+      ? Math.min(this._targetSamples, this.plottedSamples)
+      : this.plottedSamples;
     this.passes += 1;
 
-    if (hasTarget && this.totalSamples >= this._targetSamples) {
+    if (this.gpuCtx !== null) {
+      this.scheduleStatsReadback(this.attemptedSamples);
+    }
+
+    if (
+      hasTarget &&
+      (this.confirmedPlottedSamples >= this._targetSamples ||
+        this.attemptedSamples >= this._targetSamples * 8)
+    ) {
       this.totalSamples = this._targetSamples;
       this._isPaused = true;
       this.autoPausedByTarget = true;
@@ -1056,11 +1300,6 @@ export class WebGPUFlameRenderer {
     const baseScale = minDim * 0.5 * 0.7;
     const currentScale = Math.max(1e-6, minDim * 0.5 * this.camera.zoom);
     const densityScale = Math.max(0.05, Math.min(4.0, (baseScale / currentScale) ** 2));
-    const avgSamplesPerPixel = Math.max(
-      0.18,
-      (this.plottedSamples / Math.max(1, pixelCount)) * densityScale
-    );
-    const normFactor = 1 / avgSamplesPerPixel;
 
     const s = this.solidShading;
     const azRad = (s.lightAzimuth * Math.PI) / 180;
@@ -1074,7 +1313,7 @@ export class WebGPUFlameRenderer {
     const hz = (lz + 1) / hLen;
     const aoRadius = Math.max(2, Math.min(6, Math.round(minDim * 0.005)));
 
-    const tBuf = new ArrayBuffer(96);
+    const tBuf = new ArrayBuffer(112);
     const tU32 = new Uint32Array(tBuf);
     const tI32 = new Int32Array(tBuf);
     const tF32 = new Float32Array(tBuf);
@@ -1085,7 +1324,7 @@ export class WebGPUFlameRenderer {
     tF32[4] = invGamma;
     tF32[5] = brightness;
     tF32[6] = vibrancy;
-    tF32[7] = normFactor;
+    tF32[7] = densityScale;
     tF32[8] = currentScale * 0.75;
     tF32[9] = s.ambient;
     tF32[10] = s.diffuse;
@@ -1102,6 +1341,10 @@ export class WebGPUFlameRenderer {
     tI32[21] = aoRadius;
     tU32[22] = Z_EMPTY_THRESH_ORDERED_U32;
     tU32[23] = forceDepthOpaqueBlack ? 1 : 0;
+    tU32[24] = this.useDirectRgb ? 1 : 0;
+    tU32[25] = this.getHistStatsOffsetWords();
+    tF32[26] = Math.max(1, this.plottedSamples);
+    tU32[27] = 0;
 
     this.device.queue.writeBuffer(this.toneUniformBuf, 0, tBuf);
 
@@ -1409,11 +1652,6 @@ export class WebGPUFlameRenderer {
     const baseScale = minDim * 0.5 * 0.7;
     const currentScale = Math.max(1e-6, minDim * 0.5 * this.camera.zoom);
     const densityScale = Math.max(0.05, Math.min(4.0, (baseScale / currentScale) ** 2));
-    const avgSamplesPerPixel = Math.max(
-      0.18,
-      (this.plottedSamples / Math.max(1, pixelCount)) * densityScale
-    );
-    const normFactor = 1 / avgSamplesPerPixel;
 
     const rawStrength = Number.isFinite(this._denoiseStrength) ? this._denoiseStrength : 0;
     const clampedStrength = rawStrength > 0 ? Math.max(0.05, Math.min(1.0, rawStrength)) : 0;
@@ -1434,15 +1672,15 @@ export class WebGPUFlameRenderer {
     f32[4] = invGamma;
     f32[5] = brightness;
     f32[6] = vibrancy;
-    f32[7] = normFactor;
+    f32[7] = densityScale;
     f32[8] = bypassThreshold;
     f32[9] = 1 / (2 * sigmaSpatial1 * sigmaSpatial1);
     f32[10] = 1 / (2 * sigmaSpatial2 * sigmaSpatial2);
     f32[11] = 1 / (2 * sigmaColor * sigmaColor);
     f32[12] = clampedStrength;
-    f32[13] = 0;
-    f32[14] = 0;
-    f32[15] = 0;
+    u32[13] = this.useDirectRgb ? 1 : 0;
+    u32[14] = this.getHistStatsOffsetWords();
+    f32[15] = Math.max(1, this.plottedSamples);
 
     this.device.queue.writeBuffer(this.denoiseUniformBuf, 0, uBuf);
 

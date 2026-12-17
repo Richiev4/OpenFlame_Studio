@@ -1,4 +1,5 @@
-import type { Transform, VariationId, VariationParams } from '../../types/flame';
+import type { SubFlameColorMode, Transform, VariationId, VariationParams } from '../../types/flame';
+import { buildGradientLUT } from '../gradient';
 import {
   cloneVariationParams,
   createIdentityAffine,
@@ -6,8 +7,9 @@ import {
 } from '../variations';
 
 // Numeric opcodes for all 82 active non-modifier GPU variations
-// (the 10 pre_*/post_* 3D modifiers are handled directly in the pre/post stages,
-// making 92 GPU-supported variations total; only recursive 'subflame' uses CPU fallback).
+// (the 10 pre_*/post_* 3D modifiers are handled in pre/post stages and
+// depth-1 'subflame' is evaluated inline in the GPU chaos compute shader,
+// making all 93 variations GPU-supported).
 export const GPU_VARIATION_OPCODES: Partial<Record<VariationId, number>> = {
   linear: 0,
   sinusoidal: 1,
@@ -124,6 +126,10 @@ export interface PackedGPUTransforms {
   finalCount: number;
   totalWeight: number;
   activeOpcodes: number[];
+  hasSubflame: boolean;
+  subflameCount: number;
+  useDirectRgb: boolean;
+  subflameGradientLUTs: Uint8ClampedArray[];
   signature: string;
 }
 
@@ -339,6 +345,22 @@ function pushVariationParams(
   }
 }
 
+export const SUBFLAME_NONE_OFFSET = 0xffffffff;
+
+interface PendingSubFlameChild {
+  subIdx: number;
+  parentCombinedIndex: number;
+  subWeight: number;
+  childRegular: Transform[];
+  childFinal: Transform[];
+  childTotalWeight: number;
+  scale: number;
+  offsetX: number;
+  offsetY: number;
+  colorModeCode: number;
+  gradientLUT: Uint8ClampedArray;
+}
+
 export function packTransformsForGPU(
   transforms: readonly Transform[],
   finalTransforms: readonly Transform[]
@@ -361,23 +383,155 @@ export function packTransformsForGPU(
     }
   }
 
-  const combined = [...regularList, ...finalList];
-  const txCount = Math.max(1, combined.length);
-  const txBuffer = new ArrayBuffer(txCount * GPU_TRANSFORM_STRIDE_WORDS * 4);
-  const txF32 = new Float32Array(txBuffer);
-  const txU32 = new Uint32Array(txBuffer);
+  const parentCombined = [...regularList, ...finalList];
+  const pendingSubs: PendingSubFlameChild[] = [];
+  const subflameGradientLUTs: Uint8ClampedArray[] = [];
+  let useDirectRgb = false;
 
+  // Discover active depth-1 SubFlame children on parent regular and final transforms
+  for (let i = 0; i < parentCombined.length; i++) {
+    const t = parentCombined[i];
+    const sw = t.variationWeights?.subflame ?? 0;
+    if (sw === 0 || !Number.isFinite(sw) || !t.subflameConfig) continue;
+
+    const cfg = t.subflameConfig;
+    const preset = cfg.preset;
+    const childRegular: Transform[] = [];
+    let childTotalWeight = 0;
+    for (let j = 0; j < preset.transforms.length; j++) {
+      const ct = preset.transforms[j];
+      if (ct.weight > 0 && Number.isFinite(ct.weight)) {
+        childRegular.push(ct);
+        childTotalWeight += ct.weight;
+      }
+    }
+    if (childRegular.length === 0 || childTotalWeight <= 0) continue;
+
+    const childFinal: Transform[] = [];
+    const rawFinals = preset.finalTransforms ?? [];
+    for (let j = 0; j < rawFinals.length; j++) {
+      const fx = rawFinals[j];
+      if (fx.enabled !== false) {
+        childFinal.push(fx);
+      }
+    }
+
+    const colorMode: SubFlameColorMode =
+      cfg.colorMode === 'parent' ||
+      cfg.colorMode === 'subflame' ||
+      cfg.colorMode === 'blend'
+        ? cfg.colorMode
+        : 'blend';
+    const colorModeCode =
+      colorMode === 'subflame' ? 1 : colorMode === 'blend' ? 2 : 0;
+    if (colorModeCode !== 0) {
+      useDirectRgb = true;
+    }
+
+    const scale = Number.isFinite(cfg.scale)
+      ? Math.max(0.1, Math.min(3.0, cfg.scale))
+      : 1.0;
+    const offsetX = Number.isFinite(cfg.offsetX) ? cfg.offsetX : 0.0;
+    const offsetY = Number.isFinite(cfg.offsetY) ? cfg.offsetY : 0.0;
+    const gradientLUT = buildGradientLUT(preset.gradientStops);
+    const subIdx = pendingSubs.length;
+
+    subflameGradientLUTs.push(gradientLUT);
+    pendingSubs.push({
+      subIdx,
+      parentCombinedIndex: i,
+      subWeight: sw,
+      childRegular,
+      childFinal,
+      childTotalWeight,
+      scale,
+      offsetX,
+      offsetY,
+      colorModeCode,
+      gradientLUT,
+    });
+  }
+
+  // Build flat transform array: [parentRegular..., parentFinal..., sub0Regular..., sub0Final..., ...]
+  interface FlatTransformItem {
+    tx: Transform;
+    cumulativeWeight: number;
+    subflameWeight: number;
+    subflameMetaOffset: number;
+  }
+
+  const flatItems: FlatTransformItem[] = [];
   const varEntries: Array<{ opcode: number; weight: number; paramOffset: number }> = [];
   const paramsList: number[] = [];
   const opcodeSet = new Set<number>();
 
   let runningWeight = 0;
-  for (let i = 0; i < combined.length; i++) {
-    const t = combined[i];
+  for (let i = 0; i < parentCombined.length; i++) {
+    const t = parentCombined[i];
     const isRegular = i < regularList.length;
     if (isRegular) {
       runningWeight += t.weight;
     }
+    flatItems.push({
+      tx: t,
+      cumulativeWeight: isRegular ? runningWeight : 1.0,
+      subflameWeight: 0,
+      subflameMetaOffset: SUBFLAME_NONE_OFFSET,
+    });
+  }
+
+  // Append SubFlame child transforms and link metadata back to parent transform
+  for (let s = 0; s < pendingSubs.length; s++) {
+    const sub = pendingSubs[s];
+    const txStart = flatItems.length;
+    const metaOffset = paramsList.length;
+
+    // 10-float SubFlame descriptor packed into paramData
+    paramsList.push(
+      sub.subIdx,
+      txStart,
+      sub.childRegular.length,
+      sub.childFinal.length,
+      sub.childTotalWeight,
+      sub.scale,
+      sub.offsetX,
+      sub.offsetY,
+      sub.colorModeCode,
+      1 + sub.subIdx // lutSlot (slot 0 is parent gradient LUT)
+    );
+
+    flatItems[sub.parentCombinedIndex].subflameWeight = sub.subWeight;
+    flatItems[sub.parentCombinedIndex].subflameMetaOffset = metaOffset;
+
+    let childRunning = 0;
+    for (let j = 0; j < sub.childRegular.length; j++) {
+      const ct = sub.childRegular[j];
+      childRunning += ct.weight;
+      flatItems.push({
+        tx: ct,
+        cumulativeWeight: childRunning,
+        subflameWeight: 0,
+        subflameMetaOffset: SUBFLAME_NONE_OFFSET,
+      });
+    }
+    for (let j = 0; j < sub.childFinal.length; j++) {
+      flatItems.push({
+        tx: sub.childFinal[j],
+        cumulativeWeight: 1.0,
+        subflameWeight: 0,
+        subflameMetaOffset: SUBFLAME_NONE_OFFSET,
+      });
+    }
+  }
+
+  const txCount = Math.max(1, flatItems.length);
+  const txBuffer = new ArrayBuffer(txCount * GPU_TRANSFORM_STRIDE_WORDS * 4);
+  const txF32 = new Float32Array(txBuffer);
+  const txU32 = new Uint32Array(txBuffer);
+
+  for (let i = 0; i < flatItems.length; i++) {
+    const item = flatItems[i];
+    const t = item.tx;
 
     const post = t.postTransform ?? createIdentityAffine();
     const vParams = cloneVariationParams(t.variationParams);
@@ -477,7 +631,7 @@ export function packTransformsForGPU(
     txF32[base + 10] = post.e;
     txF32[base + 11] = post.f;
     // vec4 3: cumulativeWeight, colorIndex, colorSpeed, preRotateXWeight
-    txF32[base + 12] = isRegular ? runningWeight : 1.0;
+    txF32[base + 12] = item.cumulativeWeight;
     txF32[base + 13] = Math.max(0, Math.min(1, t.colorIndex));
     txF32[base + 14] = Math.max(-1, Math.min(1, rawColorSpeed));
     txF32[base + 15] = preRotateXWeight;
@@ -486,16 +640,16 @@ export function packTransformsForGPU(
     txF32[base + 17] = preZTranslateWeight;
     txF32[base + 18] = preZScaleWeight;
     txF32[base + 19] = postRotateXWeight;
-    // vec4 5: postRotateYWeight, postZTranslateWeight, postZScaleWeight, pad
+    // vec4 5: postRotateYWeight, postZTranslateWeight, postZScaleWeight, subflameWeight
     txF32[base + 20] = postRotateYWeight;
     txF32[base + 21] = postZTranslateWeight;
     txF32[base + 22] = postZScaleWeight;
-    txF32[base + 23] = 0;
-    // vec4 6 (u32): flags, varOffset, varCount, pad
+    txF32[base + 23] = item.subflameWeight;
+    // vec4 6 (u32): flags, varOffset, varCount, subflameMetaOffset
     txU32[base + 24] = flags >>> 0;
     txU32[base + 25] = varOffset >>> 0;
     txU32[base + 26] = varCount >>> 0;
-    txU32[base + 27] = 0;
+    txU32[base + 27] = item.subflameMetaOffset >>> 0;
     // vec4 7: reserved padding
     txU32[base + 28] = 0;
     txU32[base + 29] = 0;
@@ -522,7 +676,9 @@ export function packTransformsForGPU(
   }
 
   const activeOpcodes = Array.from(opcodeSet).sort((a, b) => a - b);
-  const signature = activeOpcodes.length > 0 ? activeOpcodes.join(',') : 'empty';
+  const hasSubflame = pendingSubs.length > 0;
+  const baseSig = activeOpcodes.length > 0 ? activeOpcodes.join(',') : 'empty';
+  const signature = `${baseSig}|sub:${hasSubflame ? 1 : 0}|rgb:${useDirectRgb ? 1 : 0}`;
 
   return {
     transformData: txBuffer,
@@ -532,6 +688,10 @@ export function packTransformsForGPU(
     finalCount: finalList.length,
     totalWeight,
     activeOpcodes,
+    hasSubflame,
+    subflameCount: pendingSubs.length,
+    useDirectRgb,
+    subflameGradientLUTs,
     signature,
   };
 }
@@ -1457,7 +1617,7 @@ const WGSL_VARIATION_CASES: Record<number, string> = {
       let u = rand01(rng) * 2.0 - 1.0;
       let phi = rand01(rng) * TWO_PI;
       let s = sqrt(max(0.0, 1.0 - u * u));
-      let rad = sz * (h + (1.0 - h) * pow(max(rand01(rng), 0.0), 0.33333334));
+      let rad = sz * (h + (1.0 - h) * safePow(rand01(rng), 0.33333334));
       ox = rad * s * cos(phi);
       oy = rad * s * sin(phi);
       oz = rad * u;
@@ -1487,7 +1647,11 @@ export const GPU_HIST_COLOR_SCALE = 512.0;
 export const GPU_HIST_MAX_PIXEL_HITS = 8_000_000;
 export const GPU_Z_EMPTY_ORDERED = 0x319194d7; // floatToOrderedU32(-1e9)
 
-export function buildChaosComputeWGSL(activeOpcodes: readonly number[]): string {
+export function buildChaosComputeWGSL(
+  activeOpcodes: readonly number[],
+  hasSubflame = false,
+  useDirectRgb = false
+): string {
   const needsMenger = activeOpcodes.includes(74);
   const needsSierpinski = activeOpcodes.includes(75);
   const needsSuperformula = activeOpcodes.includes(76);
@@ -1495,7 +1659,7 @@ export function buildChaosComputeWGSL(activeOpcodes: readonly number[]): string 
   const extraHelpers: string[] = [];
   if (needsMenger) {
     extraHelpers.push(`
-const MENGER_OFFSETS = array<vec3<f32>, 20>(
+var<private> MENGER_OFFSETS: array<vec3<f32>, 20> = array<vec3<f32>, 20>(
   vec3<f32>(-1.0, -1.0, -1.0), vec3<f32>(-1.0, -1.0, 0.0), vec3<f32>(-1.0, -1.0, 1.0),
   vec3<f32>(-1.0, 0.0, -1.0),  vec3<f32>(-1.0, 0.0, 1.0),
   vec3<f32>(-1.0, 1.0, -1.0),  vec3<f32>(-1.0, 1.0, 0.0),  vec3<f32>(-1.0, 1.0, 1.0),
@@ -1508,7 +1672,7 @@ const MENGER_OFFSETS = array<vec3<f32>, 20>(
   }
   if (needsSierpinski) {
     extraHelpers.push(`
-const SIERPINSKI_VERTS = array<vec3<f32>, 4>(
+var<private> SIERPINSKI_VERTS: array<vec3<f32>, 4> = array<vec3<f32>, 4>(
   vec3<f32>(1.0, 1.0, 1.0),
   vec3<f32>(-1.0, -1.0, 1.0),
   vec3<f32>(-1.0, 1.0, -1.0),
@@ -1537,6 +1701,302 @@ fn evalSuperformula(angle: f32, m: f32, n1: f32, n2: f32, n3: f32) -> f32 {
     .filter(Boolean)
     .join('\n');
 
+  const gradientBinding = useDirectRgb
+    ? `@group(0) @binding(8) var<storage, read> gradientLUT: array<vec4<f32>>;`
+    : '';
+
+  const lutHelper = useDirectRgb
+    ? `
+fn sampleLutSlot(lutSlot: u32, posRaw: f32) -> vec3<f32> {
+  let base = lutSlot * 256u;
+  let pos = clamp(posRaw, 0.0, 1.0) * 255.0;
+  let idx = min(254u, u32(floor(pos)));
+  let frac = pos - f32(idx);
+  let c0 = gradientLUT[base + idx].rgb;
+  let c1 = gradientLUT[base + idx + 1u].rgb;
+  return mix(c0, c1, frac);
+}`
+    : '';
+
+  const subflameHelpers = hasSubflame
+    ? `
+const SUBFLAME_WARMUP_ITERS: u32 = 20u;
+const SUBFLAME_STEPS_PER_EVAL: u32 = 2u;
+const SUBFLAME_NONE_OFFSET: u32 = 0xFFFFFFFFu;
+
+struct SubEvalResult {
+  x: f32,
+  y: f32,
+  z: f32,
+  color: f32,
+  colorMode: u32,
+  lutSlot: u32,
+};
+
+fn pickChildTransform(txStart: u32, regCount: u32, totalWeight: f32, rng: ptr<function, u32>) -> u32 {
+  let r = rand01(rng) * totalWeight;
+  for (var i = 0u; i < regCount; i = i + 1u) {
+    if (r <= transforms[txStart + i].cumulativeWeight) {
+      return txStart + i;
+    }
+  }
+  return txStart + regCount - 1u;
+}
+
+fn stepSubFlameOnce(
+  txStart: u32,
+  regCount: u32,
+  totalWeight: f32,
+  statePosCol: ptr<function, vec4<f32>>,
+  stateIter: ptr<function, u32>,
+  rng: ptr<function, u32>
+) -> bool {
+  let txIdx = pickChildTransform(txStart, regCount, totalWeight, rng);
+  let pPre = evalTransformPreAndVars(txIdx, (*statePosCol).xyz, rng);
+  let nextP = applyTransformPost(txIdx, pPre);
+  if (
+    !isFiniteF32(nextP.x) || !isFiniteF32(nextP.y) || !isFiniteF32(nextP.z) ||
+    abs(nextP.x) > ESCAPE_LIMIT || abs(nextP.y) > ESCAPE_LIMIT || abs(nextP.z) > ESCAPE_LIMIT
+  ) {
+    return false;
+  }
+  let st = transforms[txIdx];
+  let subBlend = (1.0 - st.colorSpeed) * 0.5;
+  let nextCol = (*statePosCol).w * (1.0 - subBlend) + st.colorIndex * subBlend;
+  *statePosCol = vec4<f32>(nextP.x, nextP.y, nextP.z, nextCol);
+  *stateIter = *stateIter + 1u;
+  return true;
+}
+
+fn warmupSubFlame(
+  txStart: u32,
+  regCount: u32,
+  totalWeight: f32,
+  statePosCol: ptr<function, vec4<f32>>,
+  stateIter: ptr<function, u32>,
+  rng: ptr<function, u32>
+) {
+  *statePosCol = vec4<f32>(
+    (rand01(rng) - 0.5) * 0.2,
+    (rand01(rng) - 0.5) * 0.2,
+    0.0,
+    rand01(rng)
+  );
+  *stateIter = 0u;
+  for (var i = 0u; i < SUBFLAME_WARMUP_ITERS; i = i + 1u) {
+    if (!stepSubFlameOnce(txStart, regCount, totalWeight, statePosCol, stateIter, rng)) {
+      *statePosCol = vec4<f32>(
+        (rand01(rng) - 0.5) * 0.2,
+        (rand01(rng) - 0.5) * 0.2,
+        0.0,
+        rand01(rng)
+      );
+      *stateIter = 0u;
+    }
+  }
+}
+
+fn evaluateSubFlame(metaOff: u32, tid: u32, rng: ptr<function, u32>) -> SubEvalResult {
+  let subIdx = u32(round(paramData[metaOff]));
+  let txStart = u32(round(paramData[metaOff + 1u]));
+  let regCount = u32(round(paramData[metaOff + 2u]));
+  let finalCount = u32(round(paramData[metaOff + 3u]));
+  let totalWeight = paramData[metaOff + 4u];
+  let sc = paramData[metaOff + 5u];
+  let offX = paramData[metaOff + 6u];
+  let offY = paramData[metaOff + 7u];
+  let colorMode = u32(round(paramData[metaOff + 8u]));
+  let lutSlot = u32(round(paramData[metaOff + 9u]));
+
+  let slotIdx = u.totalThreads + subIdx * u.totalThreads + tid;
+  var subSt = threadStates[slotIdx];
+  var posCol = vec4<f32>(subSt.x, subSt.y, subSt.z, subSt.color);
+  var sIter = subSt.iter;
+
+  if (sIter == 0xFFFFFFFFu || sIter >= TRAJ_STEPS) {
+    warmupSubFlame(txStart, regCount, totalWeight, &posCol, &sIter, rng);
+  }
+
+  for (var step = 0u; step < SUBFLAME_STEPS_PER_EVAL; step = step + 1u) {
+    if (!stepSubFlameOnce(txStart, regCount, totalWeight, &posCol, &sIter, rng)) {
+      warmupSubFlame(txStart, regCount, totalWeight, &posCol, &sIter, rng);
+    }
+  }
+
+  subSt.x = posCol.x;
+  subSt.y = posCol.y;
+  subSt.z = posCol.z;
+  subSt.color = posCol.w;
+  subSt.iter = sIter;
+  threadStates[slotIdx] = subSt;
+
+  var fx = posCol.x;
+  var fy = posCol.y;
+  var fz = posCol.z;
+  if (finalCount > 0u) {
+    var fEscaped = false;
+    let finalBase = txStart + regCount;
+    for (var fi = 0u; fi < finalCount; fi = fi + 1u) {
+      let fIdx = finalBase + fi;
+      let pPre = evalTransformPreAndVars(fIdx, vec3<f32>(fx, fy, fz), rng);
+      let outP = applyTransformPost(fIdx, pPre);
+      if (
+        !isFiniteF32(outP.x) || !isFiniteF32(outP.y) || !isFiniteF32(outP.z) ||
+        abs(outP.x) > ESCAPE_LIMIT || abs(outP.y) > ESCAPE_LIMIT || abs(outP.z) > ESCAPE_LIMIT
+      ) {
+        fEscaped = true;
+        break;
+      }
+      fx = outP.x;
+      fy = outP.y;
+      fz = outP.z;
+    }
+    if (fEscaped) {
+      fx = posCol.x;
+      fy = posCol.y;
+      fz = posCol.z;
+    }
+  }
+
+  return SubEvalResult(
+    fx * sc + offX,
+    fy * sc + offY,
+    fz * sc,
+    posCol.w,
+    colorMode,
+    lutSlot
+  );
+}
+`
+    : '';
+
+  const regularStepBlock = hasSubflame
+    ? `
+    let t = transforms[txIdx];
+    var pAcc = evalTransformPreAndVars(txIdx, vec3<f32>(x, y, z), &rng);
+    var regSubMode: u32 = 0u;
+    var regSubColor: f32 = 0.0;
+    var regSubLut: u32 = 0u;
+    if (t.subflameWeight != 0.0 && t.subflameMetaOffset != SUBFLAME_NONE_OFFSET) {
+      let subRes = evaluateSubFlame(t.subflameMetaOffset, tid, &rng);
+      pAcc = pAcc + t.subflameWeight * vec3<f32>(subRes.x, subRes.y, subRes.z);
+      regSubMode = subRes.colorMode;
+      regSubColor = subRes.color;
+      regSubLut = subRes.lutSlot;
+    }
+    let nextP = applyTransformPost(txIdx, pAcc);`
+    : `
+    let t = transforms[txIdx];
+    let pAcc = evalTransformPreAndVars(txIdx, vec3<f32>(x, y, z), &rng);
+    let nextP = applyTransformPost(txIdx, pAcc);`;
+
+  const finalLoopBlock = hasSubflame
+    ? `
+    var finalSubCount: u32 = 0u;
+    var finalSubModes = array<u32, 8>(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
+    var finalSubLuts = array<u32, 8>(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
+    var finalSubCols = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+
+    for (var fi = 0u; fi < u.finalCount; fi = fi + 1u) {
+      let fTxIdx = u.regularCount + fi;
+      let ft = transforms[fTxIdx];
+      var fAcc = evalTransformPreAndVars(fTxIdx, vec3<f32>(fx, fy, fz), &rng);
+      if (ft.subflameWeight != 0.0 && ft.subflameMetaOffset != SUBFLAME_NONE_OFFSET) {
+        let fSub = evaluateSubFlame(ft.subflameMetaOffset, tid, &rng);
+        fAcc = fAcc + ft.subflameWeight * vec3<f32>(fSub.x, fSub.y, fSub.z);
+        if (fSub.colorMode != 0u && finalSubCount < 8u) {
+          finalSubModes[finalSubCount] = fSub.colorMode;
+          finalSubLuts[finalSubCount] = fSub.lutSlot;
+          finalSubCols[finalSubCount] = fSub.color;
+          finalSubCount = finalSubCount + 1u;
+        }
+      }
+      let outP = applyTransformPost(fTxIdx, fAcc);
+      if (
+        !isFiniteF32(outP.x) || !isFiniteF32(outP.y) || !isFiniteF32(outP.z) ||
+        abs(outP.x) > ESCAPE_LIMIT || abs(outP.y) > ESCAPE_LIMIT || abs(outP.z) > ESCAPE_LIMIT
+      ) {
+        escaped = true;
+        break;
+      }
+      fx = outP.x;
+      fy = outP.y;
+      fz = outP.z;
+    }`
+    : `
+    for (var fi = 0u; fi < u.finalCount; fi = fi + 1u) {
+      let fTxIdx = u.regularCount + fi;
+      let fAcc = evalTransformPreAndVars(fTxIdx, vec3<f32>(fx, fy, fz), &rng);
+      let outP = applyTransformPost(fTxIdx, fAcc);
+      if (
+        !isFiniteF32(outP.x) || !isFiniteF32(outP.y) || !isFiniteF32(outP.z) ||
+        abs(outP.x) > ESCAPE_LIMIT || abs(outP.y) > ESCAPE_LIMIT || abs(outP.z) > ESCAPE_LIMIT
+      ) {
+        escaped = true;
+        break;
+      }
+      fx = outP.x;
+      fy = outP.y;
+      fz = outP.z;
+    }`;
+
+  const directRgbComputeBlock = useDirectRgb
+    ? `
+    var sampleRgb: vec3<f32>;
+    if (regSubMode == 1u) {
+      sampleRgb = sampleLutSlot(regSubLut, regSubColor);
+    } else if (regSubMode == 2u) {
+      let pRgb = sampleLutSlot(0u, sampleColor);
+      let sRgb = sampleLutSlot(regSubLut, regSubColor);
+      sampleRgb = (pRgb + sRgb) * 0.5;
+    } else {
+      sampleRgb = sampleLutSlot(0u, sampleColor);
+    }
+    for (var fsi = 0u; fsi < finalSubCount; fsi = fsi + 1u) {
+      let fsRgb = sampleLutSlot(finalSubLuts[fsi], finalSubCols[fsi]);
+      if (finalSubModes[fsi] == 1u) {
+        sampleRgb = fsRgb;
+      } else {
+        sampleRgb = (sampleRgb + fsRgb) * 0.5;
+      }
+    }`
+    : '';
+
+  const histogramPlotBlock = useDirectRgb
+    ? `
+      let hBase = pixelIdx * 4u;
+      let prevCount = atomicLoad(&histBuf[hBase + 3u]);
+      if (prevCount < MAX_PIXEL_HITS) {
+        let rgbClamped = clamp(sampleRgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        atomicAdd(&histBuf[hBase + 0u], u32(round(rgbClamped.r * HIST_COLOR_SCALE)));
+        atomicAdd(&histBuf[hBase + 1u], u32(round(rgbClamped.g * HIST_COLOR_SCALE)));
+        atomicAdd(&histBuf[hBase + 2u], u32(round(rgbClamped.b * HIST_COLOR_SCALE)));
+        atomicAdd(&histBuf[hBase + 3u], 1u);
+      }
+
+      if (u.solidMode != 0u) {
+        let rgbClamped = clamp(sampleRgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        let r5 = u32(round(rgbClamped.r * 31.0)) & 31u;
+        let g5 = u32(round(rgbClamped.g * 31.0)) & 31u;
+        let b5 = u32(round(rgbClamped.b * 31.0)) & 31u;
+        let packed = (zOrd & 0xFFFF8000u) | (r5 << 10u) | (g5 << 5u) | b5;
+        atomicMax(&frontBuf[pixelIdx], packed);
+      }`
+    : `
+      let cClamped = clamp(sampleColor, 0.0, 1.0);
+      let prevCount = atomicLoad(&histBuf[pixelIdx * 2u + 1u]);
+      if (prevCount < MAX_PIXEL_HITS) {
+        let colorFixed = u32(round(cClamped * HIST_COLOR_SCALE));
+        atomicAdd(&histBuf[pixelIdx * 2u], colorFixed);
+        atomicAdd(&histBuf[pixelIdx * 2u + 1u], 1u);
+      }
+
+      if (u.solidMode != 0u) {
+        let c12 = u32(round(cClamped * 4095.0)) & 0xFFFu;
+        let packed = (zOrd & 0xFFFFF000u) | c12;
+        atomicMax(&frontBuf[pixelIdx], packed);
+      }`;
+
   return `
 const EPS: f32 = 1e-10;
 const PI: f32 = 3.14159265358979323846;
@@ -1549,6 +2009,7 @@ const SKIP_ITERS: u32 = 20u;
 const TRAJ_STEPS: u32 = 2048u;
 const HIST_COLOR_SCALE: f32 = ${GPU_HIST_COLOR_SCALE.toFixed(1)};
 const MAX_PIXEL_HITS: u32 = ${GPU_HIST_MAX_PIXEL_HITS}u;
+const MAX_STATS_PLOTTED: u32 = 4000000000u;
 
 const TX_FLAG_POST_TRANSFORM: u32 = 1u;
 const TX_FLAG_PRE_FLATTEN: u32 = 2u;
@@ -1588,7 +2049,7 @@ struct ChaosUniforms {
   hasBank: u32,
   solidMode: u32,
   dispatchSeed: u32,
-  pad0: u32,
+  statsOffset: u32,
 };
 
 struct TransformGPU {
@@ -1597,8 +2058,8 @@ struct TransformGPU {
   pc: f32, pd: f32, pe: f32, pf: f32,
   cumulativeWeight: f32, colorIndex: f32, colorSpeed: f32, preRotateXWeight: f32,
   preRotateYWeight: f32, preZTranslateWeight: f32, preZScaleWeight: f32, postRotateXWeight: f32,
-  postRotateYWeight: f32, postZTranslateWeight: f32, postZScaleWeight: f32, _padF: f32,
-  flags: u32, varOffset: u32, varCount: u32, _padU0: u32,
+  postRotateYWeight: f32, postZTranslateWeight: f32, postZScaleWeight: f32, subflameWeight: f32,
+  flags: u32, varOffset: u32, varCount: u32, subflameMetaOffset: u32,
   _padU1: u32, _padU2: u32, _padU3: u32, _padU4: u32,
 };
 
@@ -1639,6 +2100,7 @@ struct VarCtx {
 @group(0) @binding(5) var<storage, read_write> histBuf: array<atomic<u32>>;
 @group(0) @binding(6) var<storage, read_write> zBuf: array<atomic<u32>>;
 @group(0) @binding(7) var<storage, read_write> frontBuf: array<atomic<u32>>;
+${gradientBinding}
 
 fn pcgNext(state: ptr<function, u32>) -> u32 {
   let prev = *state;
@@ -1673,6 +2135,7 @@ fn floatToOrderedU32(vRaw: f32) -> u32 {
   return bits ^ mask;
 }
 ${extraHelpers.join('\n')}
+${lutHelper}
 
 fn evalVariation(opcode: u32, ctx: VarCtx, pOff: u32, rng: ptr<function, u32>) -> vec3<f32> {
   var ox: f32 = 0.0;
@@ -1688,7 +2151,7 @@ ${switchCases}
   return vec3<f32>(ox, oy, oz);
 }
 
-fn applySingleTransform(txIdx: u32, inPos: vec3<f32>, rng: ptr<function, u32>) -> vec3<f32> {
+fn evalTransformPreAndVars(txIdx: u32, inPos: vec3<f32>, rng: ptr<function, u32>) -> vec3<f32> {
   let t = transforms[txIdx];
   var px3 = t.a * inPos.x + t.b * inPos.y + t.c;
   var py3 = t.d * inPos.x + t.e * inPos.y + t.f;
@@ -1739,6 +2202,15 @@ fn applySingleTransform(txIdx: u32, inPos: vec3<f32>, rng: ptr<function, u32>) -
     nz = nz + entry.weight * vOut.z;
   }
 
+  return vec3<f32>(nx, ny, nz);
+}
+
+fn applyTransformPost(txIdx: u32, pos: vec3<f32>) -> vec3<f32> {
+  let t = transforms[txIdx];
+  var nx = pos.x;
+  var ny = pos.y;
+  var nz = pos.z;
+
   if ((t.flags & TX_FLAG_POST_ZSCALE) != 0u) {
     nz = nz * t.postZScaleWeight;
   }
@@ -1775,6 +2247,7 @@ fn applySingleTransform(txIdx: u32, inPos: vec3<f32>, rng: ptr<function, u32>) -
 
   return vec3<f32>(nx, ny, nz);
 }
+${subflameHelpers}
 
 fn pickTransform(rng: ptr<function, u32>) -> u32 {
   let r = rand01(rng) * u.totalWeight;
@@ -1810,6 +2283,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let halfW = f32(u.width) * 0.5;
   let halfH = f32(u.height) * 0.5;
 
+  var localPlotted: u32 = 0u;
+  var localOnScreen: u32 = 0u;
+  var localEscaped: u32 = 0u;
+
   for (var s = 0u; s < u.stepsPerThread; s = s + 1u) {
     if (iter >= TRAJ_STEPS) {
       x = rand01(&rng) * 2.0 - 1.0;
@@ -1823,7 +2300,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let prevY = y;
 
     let txIdx = pickTransform(&rng);
-    let nextP = applySingleTransform(txIdx, vec3<f32>(x, y, z), &rng);
+${regularStepBlock}
 
     if (
       !isFiniteF32(nextP.x) || !isFiniteF32(nextP.y) || !isFiniteF32(nextP.z) ||
@@ -1834,6 +2311,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       z = 0.0;
       color = rand01(&rng);
       iter = 0u;
+      localEscaped = localEscaped + 1u;
       continue;
     }
 
@@ -1841,7 +2319,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     y = nextP.y;
     z = nextP.z;
 
-    let t = transforms[txIdx];
     let blend = (1.0 - t.colorSpeed) * 0.5;
     color = color * (1.0 - blend) + t.colorIndex * blend;
     iter = iter + 1u;
@@ -1854,24 +2331,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var fy = y;
     var fz = z;
     var escaped = false;
-
-    for (var fi = 0u; fi < u.finalCount; fi = fi + 1u) {
-      let outP = applySingleTransform(u.regularCount + fi, vec3<f32>(fx, fy, fz), &rng);
-      if (
-        !isFiniteF32(outP.x) || !isFiniteF32(outP.y) || !isFiniteF32(outP.z) ||
-        abs(outP.x) > ESCAPE_LIMIT || abs(outP.y) > ESCAPE_LIMIT || abs(outP.z) > ESCAPE_LIMIT
-      ) {
-        escaped = true;
-        break;
-      }
-      fx = outP.x;
-      fy = outP.y;
-      fz = outP.z;
-    }
+${finalLoopBlock}
 
     if (escaped) {
+      localEscaped = localEscaped + 1u;
       continue;
     }
+
+    localPlotted = localPlotted + 1u;
 
     var sampleColor: f32 = color;
     if (u.coloringMode == 1u) {
@@ -1886,6 +2353,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       let scaled = color * u.colorScale;
       sampleColor = select(scaled - floor(scaled), 0.0, scaled <= 0.0);
     }
+${directRgbComputeBlock}
 
     let dx = fx - u.camX;
     let dy = fy - u.camY;
@@ -1967,21 +2435,19 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       let pixelIdx = u32(py) * u.width + u32(px);
       let zOrd = floatToOrderedU32(depthZ);
       atomicMax(&zBuf[pixelIdx], zOrd);
-
-      let cClamped = clamp(sampleColor, 0.0, 1.0);
-      let prevCount = atomicLoad(&histBuf[pixelIdx * 2u + 1u]);
-      if (prevCount < MAX_PIXEL_HITS) {
-        let colorFixed = u32(round(cClamped * HIST_COLOR_SCALE));
-        atomicAdd(&histBuf[pixelIdx * 2u], colorFixed);
-        atomicAdd(&histBuf[pixelIdx * 2u + 1u], 1u);
-      }
-
-      if (u.solidMode != 0u) {
-        let c12 = u32(round(cClamped * 4095.0)) & 0xFFFu;
-        let packed = (zOrd & 0xFFFFF000u) | c12;
-        atomicMax(&frontBuf[pixelIdx], packed);
-      }
+      localOnScreen = localOnScreen + 1u;
+${histogramPlotBlock}
     }
+  }
+
+  if (localPlotted > 0u && atomicLoad(&histBuf[u.statsOffset]) < MAX_STATS_PLOTTED) {
+    atomicAdd(&histBuf[u.statsOffset], localPlotted);
+  }
+  if (localOnScreen > 0u && atomicLoad(&histBuf[u.statsOffset + 1u]) < MAX_STATS_PLOTTED) {
+    atomicAdd(&histBuf[u.statsOffset + 1u], localOnScreen);
+  }
+  if (localEscaped > 0u && atomicLoad(&histBuf[u.statsOffset + 2u]) < MAX_STATS_PLOTTED) {
+    atomicAdd(&histBuf[u.statsOffset + 2u], localEscaped);
   }
 
   st.x = x;

@@ -21,7 +21,6 @@ import {
 } from '../engine/randomizer';
 import { webgpuDeviceManager } from '../engine/webgpu/WebGPUDeviceManager';
 import { WebGPUFlameRenderer } from '../engine/webgpu/WebGPUFlameRenderer';
-import { hasSubflameTransform } from '../engine/webgpu/wgslVariations';
 import type { Camera, FlamePreset, RenderBackend } from '../types/flame';
 
 type RandomBatchSource = 'curated' | 'wild';
@@ -276,7 +275,39 @@ export const BatchModal: React.FC<BatchModalProps> = ({
             const targetCanvas = cardCanvasRefs.current[currentIndex];
             const effectiveCamera = resolveCamera(preset);
 
-            if (hasSubflameTransform(preset.transforms, preset.finalTransforms)) {
+            gpuRenderer.setTransforms(preset.transforms);
+            gpuRenderer.setFinalTransforms(preset.finalTransforms);
+            gpuRenderer.setCamera(effectiveCamera);
+            gpuRenderer.setColoringMode(preset.coloringMode ?? 'ifs');
+            gpuRenderer.setColorScale(preset.colorScale ?? 1);
+            gpuRenderer.setGradientLUT(buildGradientLUT(preset.gradientStops));
+            gpuRenderer.setToneMapping(preset.toneMapping);
+            gpuRenderer.setTransparentBackground(false);
+            gpuRenderer.setSolidShading(
+              preset.shading3D ?? DEFAULT_SOLID_SHADING_SETTINGS
+            );
+
+            let renderedOnGpu = false;
+            const dispatched =
+              !gpuRenderer.getPipelineError() &&
+              gpuRenderer.accumulatePass(SAMPLES_PER_CARD);
+            if (dispatched) {
+              await gpuRenderer.waitIdle();
+              if (rollIdRef.current !== rollId) return;
+              if (!gpuRenderer.getPipelineError()) {
+                const imgData = await gpuRenderer.readbackImageData();
+                if (rollIdRef.current !== rollId) return;
+                if (targetCanvas) {
+                  const ctx = targetCanvas.getContext('2d');
+                  if (ctx) {
+                    ctx.putImageData(imgData, 0, 0);
+                  }
+                }
+                renderedOnGpu = true;
+              }
+            }
+
+            if (!renderedOnGpu) {
               if (!cpuFallbackRenderer) {
                 cpuFallbackCanvas = document.createElement('canvas');
                 cpuFallbackRenderer = new FlameRenderer(cpuFallbackCanvas);
@@ -300,27 +331,6 @@ export const BatchModal: React.FC<BatchModalProps> = ({
                 if (ctx) {
                   ctx.clearRect(0, 0, CARD_WIDTH, CARD_HEIGHT);
                   ctx.drawImage(cpuFallbackCanvas, 0, 0, CARD_WIDTH, CARD_HEIGHT);
-                }
-              }
-            } else {
-              gpuRenderer.setTransforms(preset.transforms);
-              gpuRenderer.setFinalTransforms(preset.finalTransforms);
-              gpuRenderer.setCamera(effectiveCamera);
-              gpuRenderer.setColoringMode(preset.coloringMode ?? 'ifs');
-              gpuRenderer.setColorScale(preset.colorScale ?? 1);
-              gpuRenderer.setGradientLUT(buildGradientLUT(preset.gradientStops));
-              gpuRenderer.setToneMapping(preset.toneMapping);
-              gpuRenderer.setTransparentBackground(false);
-              gpuRenderer.setSolidShading(
-                preset.shading3D ?? DEFAULT_SOLID_SHADING_SETTINGS
-              );
-              gpuRenderer.accumulatePass(SAMPLES_PER_CARD);
-              const imgData = await gpuRenderer.readbackImageData();
-              if (rollIdRef.current !== rollId) return;
-              if (targetCanvas) {
-                const ctx = targetCanvas.getContext('2d');
-                if (ctx) {
-                  ctx.putImageData(imgData, 0, 0);
                 }
               }
             }

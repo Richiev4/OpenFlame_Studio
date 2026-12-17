@@ -24,7 +24,6 @@ import {
   type SharedWebGPUContext,
 } from './webgpu/WebGPUDeviceManager';
 import { WebGPUFlameRenderer } from './webgpu/WebGPUFlameRenderer';
-import { hasSubflameTransform } from './webgpu/wgslVariations';
 
 const BACKEND_STORAGE_KEY = 'openflame_render_backend_v1';
 
@@ -71,7 +70,9 @@ export class FlameEngineController {
   private webgpuProbed = false;
   private adapterLabel: string | null = null;
   private gpuUnavailableReason: string | null = null;
+  private gpuShaderFallbackReason: string | null = null;
   private fallbackReason: string | null = null;
+  private isReconciling = false;
   private unsubscribeLost: (() => void) | null = null;
   private disposed = false;
 
@@ -156,6 +157,15 @@ export class FlameEngineController {
           this.emitStats(stats);
         }
       });
+      renderer.setOnPipelineError((reason) => {
+        if (this.disposed) return;
+        this.gpuShaderFallbackReason = reason
+          ? 'GPU shader fallback'
+          : 'GPU shader error';
+        if (!this.isReconciling) {
+          this.reconcileActiveBackend();
+        }
+      });
       this.gpuRenderer = renderer;
       return true;
     } catch (err) {
@@ -178,8 +188,8 @@ export class FlameEngineController {
           : null,
       };
     }
-    if (hasSubflameTransform(this.transforms, this.finalTransforms)) {
-      return { backend: 'cpu', reason: 'SubFlame active' };
+    if (this.gpuShaderFallbackReason) {
+      return { backend: 'cpu', reason: this.gpuShaderFallbackReason };
     }
     return { backend: 'gpu', reason: null };
   }
@@ -210,29 +220,40 @@ export class FlameEngineController {
   }
 
   private reconcileActiveBackend(): void {
-    if (this.disposed) return;
-    const { backend: nextBackend, reason } = this.computeDesiredBackend();
-    const backendChanged = nextBackend !== this.activeBackend;
-    const reasonChanged = reason !== this.fallbackReason;
+    if (this.disposed || this.isReconciling) return;
+    this.isReconciling = true;
+    try {
+      for (let pass = 0; pass < 2; pass++) {
+        const { backend: nextBackend, reason } = this.computeDesiredBackend();
+        const backendChanged = nextBackend !== this.activeBackend;
+        const reasonChanged = reason !== this.fallbackReason;
 
-    this.fallbackReason = reason;
+        this.fallbackReason = reason;
 
-    if (backendChanged) {
-      // Pause the outgoing renderer so it stays idle
-      this.getActiveRenderer().setPaused(true);
-      this.activeBackend = nextBackend;
-      this.syncCanvasVisibility();
-      this.syncStateToActiveRenderer();
-      this.emitStatus();
-      this.emitStats(this.getActiveRenderer().getStats());
-      return;
-    }
+        if (backendChanged) {
+          // Pause the outgoing renderer so it stays idle
+          this.getActiveRenderer().setPaused(true);
+          this.activeBackend = nextBackend;
+          this.syncCanvasVisibility();
+          this.syncStateToActiveRenderer();
+          if (this.activeBackend === 'gpu' && this.gpuShaderFallbackReason) {
+            continue;
+          }
+          this.emitStatus();
+          this.emitStats(this.getActiveRenderer().getStats());
+          return;
+        }
 
-    if (reasonChanged) {
-      this.emitStatus();
-      this.emitStats(this.getActiveRenderer().getStats());
-    } else {
-      this.emitStatus();
+        if (reasonChanged) {
+          this.emitStatus();
+          this.emitStats(this.getActiveRenderer().getStats());
+        } else {
+          this.emitStatus();
+        }
+        return;
+      }
+    } finally {
+      this.isReconciling = false;
     }
   }
 
@@ -325,6 +346,7 @@ export class FlameEngineController {
 
   public setTransforms(transforms: readonly Transform[]): void {
     this.transforms = [...transforms];
+    this.gpuShaderFallbackReason = null;
     const prevBackend = this.activeBackend;
     this.reconcileActiveBackend();
     if (this.activeBackend === prevBackend) {
@@ -333,7 +355,11 @@ export class FlameEngineController {
   }
 
   public setFinalTransforms(transforms: readonly Transform[]): void {
+    const bothEmpty = this.finalTransforms.length === 0 && transforms.length === 0;
     this.finalTransforms = [...transforms];
+    if (!bothEmpty) {
+      this.gpuShaderFallbackReason = null;
+    }
     const prevBackend = this.activeBackend;
     this.reconcileActiveBackend();
     if (this.activeBackend === prevBackend) {

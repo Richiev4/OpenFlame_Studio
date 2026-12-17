@@ -12,7 +12,6 @@ import { DEFAULT_DENOISE_STRENGTH, FlameRenderer } from './FlameRenderer';
 import { buildGradientLUT } from './gradient';
 import { webgpuDeviceManager } from './webgpu/WebGPUDeviceManager';
 import { WebGPUFlameRenderer } from './webgpu/WebGPUFlameRenderer';
-import { hasSubflameTransform } from './webgpu/wgslVariations';
 
 export interface ExportResolutionOption {
   id: string;
@@ -153,12 +152,8 @@ export class HighResExporter {
       `openflame-${config.width}x${config.height}-${Date.now()}.png`;
 
     const wantGpu = (config.preferredBackend ?? 'gpu') === 'gpu';
-    const hasSubflame = hasSubflameTransform(
-      config.transforms,
-      config.finalTransforms ?? []
-    );
 
-    if (wantGpu && !hasSubflame) {
+    if (wantGpu) {
       const gpuResult = await this.tryExportPNGWebGPU(config, filename);
       if (gpuResult !== null) {
         return gpuResult;
@@ -166,6 +161,33 @@ export class HighResExporter {
     }
 
     return this.exportPNGCPU(config, filename);
+  }
+
+  private needsDirectRgbBuffer(
+    transforms: readonly Transform[],
+    finalTransforms: readonly Transform[]
+  ): boolean {
+    const check = (t: Transform, isFinal: boolean): boolean => {
+      if (!isFinal && t.weight <= 0) return false;
+      const w = t.variationWeights?.subflame ?? 0;
+      if (Math.abs(w) <= 1e-6) return false;
+      const cfg = t.subflameConfig;
+      if (!cfg?.preset?.transforms || cfg.preset.transforms.length === 0) return false;
+      const mode =
+        cfg.colorMode === 'parent' ||
+        cfg.colorMode === 'subflame' ||
+        cfg.colorMode === 'blend'
+          ? cfg.colorMode
+          : 'blend';
+      return mode !== 'parent';
+    };
+    for (const t of transforms) {
+      if (check(t, false)) return true;
+    }
+    for (const t of finalTransforms) {
+      if (check(t, true)) return true;
+    }
+    return false;
   }
 
   private async tryExportPNGWebGPU(
@@ -180,8 +202,13 @@ export class HighResExporter {
       return { cancelled: true, filename };
     }
 
-    // Ensure the requested pixel buffer fits within the device's storage buffer limit
-    const pixelBytes = config.width * config.height * 8;
+    // Ensure the requested pixel histogram buffer fits within the device's storage buffer limit
+    const directRgb = this.needsDirectRgbBuffer(
+      config.transforms,
+      config.finalTransforms ?? []
+    );
+    const bytesPerPixel = directRgb ? 16 : 8;
+    const pixelBytes = config.width * config.height * bytesPerPixel + 16;
     const maxStorage = shared.device.limits?.maxStorageBufferBindingSize ?? 134_217_728;
     if (pixelBytes > maxStorage) {
       return null;
@@ -194,6 +221,10 @@ export class HighResExporter {
       gpuRenderer.resize(config.width, config.height);
       gpuRenderer.setTransforms(config.transforms);
       gpuRenderer.setFinalTransforms(config.finalTransforms ?? []);
+      if (gpuRenderer.getPipelineError()) {
+        gpuRenderer.dispose();
+        return null;
+      }
       gpuRenderer.setCamera(config.camera);
       if (config.coloringMode) {
         gpuRenderer.setColoringMode(config.coloringMode);
@@ -217,19 +248,40 @@ export class HighResExporter {
 
     try {
       const targetSamples = Math.max(100_000, Math.floor(config.targetSamples));
+      const maxAttemptedSamples = targetSamples * 8;
       let accumulated = 0;
+      let attemptedTotal = 0;
 
-      while (accumulated < targetSamples && !this.cancelled) {
+      while (
+        accumulated < targetSamples &&
+        attemptedTotal < maxAttemptedSamples &&
+        !this.cancelled
+      ) {
         const remaining = targetSamples - accumulated;
         const batch = Math.min(GPU_CHUNK_SAMPLES, Math.max(262_144, remaining));
-        gpuRenderer.accumulatePass(batch);
+        const dispatched = gpuRenderer.accumulatePass(batch);
+        if (!dispatched || gpuRenderer.getPipelineError()) {
+          return null;
+        }
+        attemptedTotal += batch;
         await gpuRenderer.waitIdle();
         if (this.cancelled) {
           return { cancelled: true, filename };
         }
+        if (gpuRenderer.getPipelineError()) {
+          return null;
+        }
 
-        accumulated = gpuRenderer.getStats().totalSamples;
-        const percent = Math.min(98, Math.round((accumulated / targetSamples) * 98));
+        accumulated = await gpuRenderer.syncStatsFromGPU();
+        if (this.cancelled) {
+          return { cancelled: true, filename };
+        }
+
+        const progressRatio = Math.max(
+          accumulated / targetSamples,
+          attemptedTotal / maxAttemptedSamples
+        );
+        const percent = Math.min(98, Math.round(progressRatio * 98));
         config.onProgress?.({
           percent,
           accumulatedSamples: Math.min(targetSamples, accumulated),
